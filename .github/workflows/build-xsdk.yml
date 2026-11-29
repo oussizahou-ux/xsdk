@@ -11,6 +11,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Make scripts executable
+        run: find . -name '*.sh' -exec chmod +x {} +
+
       - name: Install build dependencies
         run: |
           sudo apt-get update -y
@@ -28,7 +31,7 @@ jobs:
         run: |
           sudo mkdir -p /mnt/work
           sudo chown "$USER" /mnt/work
-          PREFIX=$HOME/xsdk-gcc WORK=/mnt/work JOBS=$(nproc) tools/toolchain/build.sh
+          PREFIX=$HOME/xsdk-gcc WORK=/mnt/work JOBS=$(nproc) bash tools/toolchain/build.sh
 
       - name: Build glslang-xenon
         run: |
