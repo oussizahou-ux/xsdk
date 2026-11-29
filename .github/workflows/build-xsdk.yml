@@ -1,0 +1,52 @@
+name: Build xsdk samples
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y build-essential bison flex texinfo libgmp-dev libmpfr-dev libmpc-dev curl xz-utils patch python3 cmake ninja-build git
+
+      - name: Cache toolchain
+        id: tc
+        uses: actions/cache@v4
+        with:
+          path: ~/xsdk-gcc
+          key: xsdk-gcc-${{ runner.os }}-${{ hashFiles('tools/toolchain/**') }}
+
+      - name: Build toolchain
+        if: steps.tc.outputs.cache-hit != 'true'
+        run: |
+          sudo mkdir -p /mnt/work
+          sudo chown "$USER" /mnt/work
+          PREFIX=$HOME/xsdk-gcc WORK=/mnt/work JOBS=$(nproc) tools/toolchain/build.sh
+
+      - name: Build glslang-xenon
+        run: |
+          git clone --depth 1 --branch xenon https://github.com/xenosworks/glslang-xenon.git ~/glslang-xenon
+          cd ~/glslang-xenon
+          python3 update_glslang_sources.py
+          cmake -S ~/glslang-xenon -B ~/glslang-xenon/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DENABLE_OPT=ON -DSPIRV_SKIP_EXECUTABLES=ON -DGLSLANG_TESTS=OFF
+          cmake --build ~/glslang-xenon/build
+          cp ~/glslang-xenon/build/StandAlone/glslang ~/xsdk-gcc/bin/
+
+      - name: Build xsdk and samples
+        run: |
+          make -j"$(nproc)"
+          make samples
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xsdk-xex
+          path: |
+            build/xsdk_test.xex
+            build/samples/*/*.xex
