@@ -29,8 +29,8 @@ enum {
     PAD_LB = 0x0100, PAD_RB = 0x0200,
     PAD_A = 0x1000, PAD_B = 0x2000, PAD_X = 0x4000, PAD_Y = 0x8000
 };
-_Static_assert(INPUT_GAMEPAD_A == PAD_A, "button layout differs from XInput");
-_Static_assert(INPUT_GAMEPAD_BACK == PAD_BACK, "button layout differs from XInput");
+_Static_assert((int)INPUT_GAMEPAD_A == (int)PAD_A, "button layout differs from XInput");
+_Static_assert((int)INPUT_GAMEPAD_BACK == (int)PAD_BACK, "button layout differs from XInput");
 
 /* ------------------------------------------------------------ languages */
 
