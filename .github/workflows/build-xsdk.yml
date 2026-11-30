@@ -35,6 +35,7 @@ jobs:
 
       - name: Build glslang-xenon
         run: |
+          if [ -x "$HOME/xsdk-gcc/bin/glslang" ]; then echo "glslang already cached"; exit 0; fi
           git clone --depth 1 --branch xenon https://github.com/xenosworks/glslang-xenon.git ~/glslang-xenon
           cd ~/glslang-xenon
           python3 update_glslang_sources.py
@@ -42,14 +43,41 @@ jobs:
           cmake --build ~/glslang-xenon/build
           cp ~/glslang-xenon/build/StandAlone/glslang ~/xsdk-gcc/bin/
 
-      - name: Build xsdk and samples
+      - name: Build xsdk
+        run: make -j"$(nproc)"
+
+      - name: Collect headers and docs
+        if: always()
         run: |
-          make -j"$(nproc)"
-          make samples
+          mkdir -p headers
+          cp include/xsdk/*.h headers/ || true
+          cp docs/*.md headers/ || true
+          cp samples/template/CMakeLists.txt headers/template-CMakeLists.txt || true
+          cp samples/template/main.c headers/template-main.c || true
+
+      - name: Build file manager
+        run: |
+          set -euxo pipefail
+          test -f app/filemanager/main.c
+          cp samples/template/CMakeLists.txt app/filemanager/CMakeLists.txt
+          echo 'target_sources(title PRIVATE zipcore.c fileops.c)' >> app/filemanager/CMakeLists.txt
+          cmake -S app/filemanager -B build/filemanager -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/xsdk.cmake" \
+            -DXSDK_TOOLCHAIN="$HOME/xsdk-gcc" \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake --build build/filemanager 2>&1 | tee build/filemanager/build.log
+          cp build/filemanager/title.xex build/filemanager/filemanager.xex
 
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: xsdk-xex
+          name: filemanager
           path: |
-            build/xsdk_test.xex
-            build/samples/*/*.xex
+            build/filemanager/filemanager.xex
+            build/filemanager/build.log
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xsdk-headers
+          path: headers
