@@ -1,5 +1,5 @@
 /* File Manager for the Xbox 360 (xsdk): browse, copy, move, delete, new folder, unzip.
- * English / Spanish. Controller only.
+ * FILES oussi, by oussixit. English / Spanish / Tounsi (Tunisian in Latin letters). Controller only.
  *
  *   D-pad / left stick  move        A   open / confirm      B   back / cancel
  *   X   mark            Y   menu    LB/RB  change language   Back  exit
@@ -13,10 +13,12 @@
 #include <string.h>
 #include <strings.h>
 
+#include "xsdk/audio.h"
 #include "xsdk/gpu.h"
 #include "xsdk/kernel.h"
 #include "xsdk/log.h"
 #include "xsdk/present.h"
+#include "xsdk/system.h"
 #include "xsdk/text.h"
 
 #include "fileops.h"
@@ -34,57 +36,63 @@ _Static_assert((int)INPUT_GAMEPAD_BACK == (int)PAD_BACK, "button layout differs 
 
 /* ------------------------------------------------------------ languages */
 
-enum { LANG_EN, LANG_ES, LANG_COUNT };
+enum { LANG_EN, LANG_ES, LANG_TN, LANG_COUNT };
 
+/* Tounsi = Tunisian Arabic written with Latin letters and numbers (3 = ع, 5 = خ, 7 = ح, 8 = غ, 9 = ق). */
 #define STRINGS(X) \
-    X(S_TITLE,      "File Manager",                     "Gestor de archivos") \
-    X(S_DRIVES,     "Drives",                           "Unidades") \
-    X(S_EMPTY,      "(empty)",                          "(vacío)") \
-    X(S_NOT_READY,  "Cannot open this drive or folder", "No se puede abrir esta unidad o carpeta") \
+    X(S_TITLE,      "FILES oussi",                      "FILES oussi",                          "FILES oussi") \
+    X(S_DEV,        "Developer: oussixit",              "Desarrollador: oussixit",              "Moutawer: oussixit") \
+    X(S_DRIVES,     "Drives",                           "Unidades",                             "Les disques") \
+    X(S_EMPTY,      "(empty)",                          "(vacío)",                              "(far8a)") \
+    X(S_NOT_READY,  "Cannot open this drive or folder", "No se puede abrir esta unidad o carpeta", "Ma najjamch nefta7 el disque walla el dossier") \
     X(S_HELP,       "A Open   B Back   X Mark   Y Menu   LB/RB Language   Back Exit", \
-                    "A Abrir   B Atrás   X Marcar   Y Menú   LB/RB Idioma   Back Salir") \
-    X(S_MENU,       "Menu",                             "Menú") \
-    X(S_COPY,       "Copy",                             "Copiar") \
-    X(S_MOVE,       "Move (cut)",                       "Mover (cortar)") \
-    X(S_PASTE,      "Paste here",                       "Pegar aquí") \
-    X(S_DELETE,     "Delete",                           "Eliminar") \
-    X(S_UNZIP,      "Extract ZIP here",                 "Extraer ZIP aquí") \
-    X(S_NEWDIR,     "New folder",                       "Nueva carpeta") \
-    X(S_MARKALL,    "Mark all",                         "Marcar todo") \
-    X(S_UNMARK,     "Clear marks",                      "Quitar marcas") \
-    X(S_LANG,       "Language: English",                "Idioma: Español") \
-    X(S_EXIT,       "Exit",                             "Salir") \
-    X(S_CLOSE,      "Close menu",                       "Cerrar menú") \
-    X(S_CONFIRM,    "Delete %d item(s)?  A = Yes   B = No", "¿Eliminar %d elemento(s)?  A = Sí   B = No") \
-    X(S_WORKING,    "Working...",                       "Trabajando...") \
-    X(S_CANCEL_HINT,"B = Cancel",                       "B = Cancelar") \
-    X(S_DONE,       "Done",                             "Listo") \
-    X(S_CANCELLED,  "Cancelled",                        "Cancelado") \
-    X(S_FAILED,     "Failed",                           "Falló") \
-    X(S_ERRORS,     "errors",                           "errores") \
-    X(S_FILES,      "files",                            "archivos") \
-    X(S_CLIP_COPY,  "Clipboard: %d to copy",            "Portapapeles: %d para copiar") \
-    X(S_CLIP_MOVE,  "Clipboard: %d to move",            "Portapapeles: %d para mover") \
-    X(S_MARKED,     "%d marked",                        "%d marcados") \
-    X(S_NOT_ZIP,    "Select a .zip file first",         "Selecciona primero un archivo .zip") \
-    X(S_NOTHING,    "Nothing selected",                 "Nada seleccionado") \
-    X(S_NO_CLIP,    "Clipboard is empty",               "El portapapeles está vacío") \
-    X(S_ROOT_NO,    "Open a drive first",               "Abre primero una unidad")
+                    "A Abrir   B Atrás   X Marcar   Y Menú   LB/RB Idioma   Back Salir", \
+                    "A Ofta7   B Raja3   X 3alem   Y Menu   LB/RB Lo8a   Back Khrouj") \
+    X(S_MENU,       "Menu",                             "Menú",                                 "Menu") \
+    X(S_COPY,       "Copy",                             "Copiar",                               "Nse5 (copie)") \
+    X(S_MOVE,       "Move (cut)",                       "Mover (cortar)",                       "Na9el (couper)") \
+    X(S_PASTE,      "Paste here",                       "Pegar aquí",                           "7ot hné") \
+    X(S_DELETE,     "Delete",                           "Eliminar",                             "Fassa5") \
+    X(S_UNZIP,      "Extract ZIP here",                 "Extraer ZIP aquí",                     "Fok el ZIP hné") \
+    X(S_NEWDIR,     "New folder",                       "Nueva carpeta",                        "Dossier jdid") \
+    X(S_MARKALL,    "Mark all",                         "Marcar todo",                          "3alem el koll") \
+    X(S_UNMARK,     "Clear marks",                      "Quitar marcas",                        "Na77i el 3alamet") \
+    X(S_LANG,       "Language: English",                "Idioma: Español",                      "Lo8a: Tounsi") \
+    X(S_SOUND_ON,   "Sound: On",                        "Sonido: Sí",                           "Sawt: Ya5dem") \
+    X(S_SOUND_OFF,  "Sound: Off",                       "Sonido: No",                           "Sawt: Me7bous") \
+    X(S_EXIT,       "Exit",                             "Salir",                                "Khrouj") \
+    X(S_CLOSE,      "Close menu",                       "Cerrar menú",                          "Sakker el menu") \
+    X(S_CONFIRM,    "Delete %d item(s)?  A = Yes   B = No", "¿Eliminar %d elemento(s)?  A = Sí   B = No", "Fassa5 %d 3onsor?  A = Ey   B = Le") \
+    X(S_WORKING,    "Working...",                       "Trabajando...",                        "9a3ed yekhdem...") \
+    X(S_CANCEL_HINT,"B = Cancel",                       "B = Cancelar",                         "B = Elghi") \
+    X(S_DONE,       "Done",                             "Listo",                                "Tamam") \
+    X(S_CANCELLED,  "Cancelled",                        "Cancelado",                            "Itlaghet") \
+    X(S_FAILED,     "Failed",                           "Falló",                                "Fachel") \
+    X(S_ERRORS,     "errors",                           "errores",                              "ghalatat") \
+    X(S_FILES,      "files",                            "archivos",                             "fichiyet") \
+    X(S_CLIP_COPY,  "Clipboard: %d to copy",            "Portapapeles: %d para copiar",         "Presse-papier: %d lel nse5") \
+    X(S_CLIP_MOVE,  "Clipboard: %d to move",            "Portapapeles: %d para mover",          "Presse-papier: %d lel na9el") \
+    X(S_MARKED,     "%d marked",                        "%d marcados",                          "%d m3alemin") \
+    X(S_NOT_ZIP,    "Select a .zip file first",         "Selecciona primero un archivo .zip",   "A5tar fichier .zip loul") \
+    X(S_NOTHING,    "Nothing selected",                 "Nada seleccionado",                    "Ma 5tarit chay") \
+    X(S_NO_CLIP,    "Clipboard is empty",               "El portapapeles está vacío",           "Presse-papier far8a") \
+    X(S_ROOT_NO,    "Open a drive first",               "Abre primero una unidad",              "Ofta7 disque loul")
 
 enum {
-#define X(id, en, es) id,
+#define X(id, en, es, tn) id,
     STRINGS(X)
 #undef X
     S_COUNT
 };
 
 static const char *const g_text[S_COUNT][LANG_COUNT] = {
-#define X(id, en, es) { en, es },
+#define X(id, en, es, tn) { en, es, tn },
     STRINGS(X)
 #undef X
 };
 
 static int g_lang = LANG_EN;
+static bool g_sound_on = true;
 #define T(id) (g_text[id][g_lang])
 
 /* ------------------------------------------------------------ drawing */
@@ -130,10 +138,176 @@ static void human_size(char *out, size_t cap, uint64_t b)
         snprintf(out, cap, "%.2f GB", (double)b / (1024.0 * 1024.0 * 1024.0));
 }
 
-/* ------------------------------------------------------------ sounds (filled in next) */
+/* ------------------------------------------------------------ sounds */
 
-typedef enum { SFX_MOVE, SFX_SELECT, SFX_BACK, SFX_MARK, SFX_DONE, SFX_ERROR } Sfx;
-static void sfx(Sfx s) { (void)s; }
+typedef enum { SFX_MOVE, SFX_SELECT, SFX_BACK, SFX_MARK, SFX_DONE, SFX_ERROR, SFX_INTRO, SFX_COUNT } Sfx;
+
+typedef struct { uint16_t hz; uint16_t ms; } Note;      /* hz 0 = silence; ms 0 ends the list */
+
+static const Note k_move[]   = { { 1250, 16 }, { 0, 0 } };
+static const Note k_select[] = { { 660, 35 }, { 880, 45 }, { 0, 0 } };
+static const Note k_back[]   = { { 520, 40 }, { 390, 55 }, { 0, 0 } };
+static const Note k_mark[]   = { { 990, 30 }, { 0, 0 } };
+static const Note k_done[]   = { { 523, 70 }, { 659, 70 }, { 784, 110 }, { 0, 0 } };
+static const Note k_error[]  = { { 220, 110 }, { 0, 25 }, { 165, 170 }, { 0, 0 } };
+static const Note k_intro[]  = { { 392, 90 }, { 523, 90 }, { 659, 90 }, { 784, 220 }, { 0, 0 } };
+
+static const Note *const g_sfx_seq[SFX_COUNT] = { k_move, k_select, k_back, k_mark, k_done, k_error, k_intro };
+
+static volatile int g_sfx_request = -1;             /* written by the UI, read by the audio thread */
+static volatile int g_audio_quit;
+static pthread_t g_audio_thread;
+static bool g_audio_running;
+
+static void sfx(Sfx s)
+{
+    __atomic_store_n(&g_sfx_request, (int)s, __ATOMIC_RELEASE);
+}
+
+/* sine from a polynomial, so no maths library is needed; p is a phase in [0, 1) */
+static float fast_sin(float p)
+{
+    float x = (p - 0.5f) * 6.2831853f;               /* -pi .. pi */
+    float x2 = x * x;
+    return x * (1.0f - x2 / 6.0f * (1.0f - x2 / 20.0f * (1.0f - x2 / 42.0f * (1.0f - x2 / 72.0f *
+           (1.0f - x2 / 110.0f * (1.0f - x2 / 156.0f))))));
+}
+
+typedef struct {
+    const Note *seq;
+    int index;
+    uint32_t left, total;
+    float phase;
+} Voice;
+
+static void voice_start(Voice *v, int kind)
+{
+    v->seq = g_sfx_seq[kind];
+    v->index = 0;
+    v->left = 0;
+    v->total = 0;
+    v->phase = 0.0f;
+}
+
+static float voice_next(Voice *v)
+{
+    while (v->seq && v->left == 0) {
+        const Note *n = &v->seq[v->index];
+        if (n->ms == 0) {
+            v->seq = NULL;
+            return 0.0f;
+        }
+        v->total = (uint32_t)n->ms * (XSDK_AUDIO_RATE_HZ / 1000u);
+        v->left = v->total;
+        v->index++;
+        v->phase = 0.0f;
+    }
+    if (!v->seq)
+        return 0.0f;
+    const Note *n = &v->seq[v->index - 1];
+    float out = 0.0f;
+    if (n->hz) {
+        uint32_t pos = v->total - v->left;
+        float env = 1.0f;
+        if (pos < 96)
+            env = (float)pos / 96.0f;                /* 2 ms in */
+        if (v->left < 288 && (float)v->left / 288.0f < env)
+            env = (float)v->left / 288.0f;           /* 6 ms out */
+        out = fast_sin(v->phase) * env * 0.22f;
+        v->phase += (float)n->hz / (float)XSDK_AUDIO_RATE_HZ;
+        if (v->phase >= 1.0f)
+            v->phase -= 1.0f;
+    }
+    v->left--;
+    return out;
+}
+
+static void *audio_main(void *arg)
+{
+    (void)arg;
+    Voice voice = { 0 };
+    while (!__atomic_load_n(&g_audio_quit, __ATOMIC_ACQUIRE)) {
+        float *frame = NULL;
+        NTSTATUS st = xsdk_audio_next_frame(100, &frame);
+        if (st == STATUS_IO_TIMEOUT)
+            continue;
+        if (!NT_SUCCESS(st))
+            break;
+        int req = __atomic_exchange_n(&g_sfx_request, -1, __ATOMIC_ACQ_REL);
+        if (req >= 0 && req < SFX_COUNT && g_sound_on)
+            voice_start(&voice, req);
+        for (int i = 0; i < XSDK_AUDIO_FRAME_FLOATS; i++)
+            frame[i] = 0.0f;
+        for (int i = 0; i < XSDK_AUDIO_FRAME_SAMPLES; i++) {
+            float sample = voice_next(&voice);
+            frame[XSDK_AUDIO_FRONT_LEFT * XSDK_AUDIO_FRAME_SAMPLES + i] = sample;
+            frame[XSDK_AUDIO_FRONT_RIGHT * XSDK_AUDIO_FRAME_SAMPLES + i] = sample;
+        }
+        xsdk_audio_queue_frame();
+    }
+    return NULL;
+}
+
+static void audio_start(void)
+{
+    NTSTATUS st = xsdk_audio_open(0);
+    if (!NT_SUCCESS(st)) {
+        xsdk_log_write("files: xsdk_audio_open failed: 0x%08X (no sound)", (unsigned)st);
+        return;
+    }
+    if (pthread_create(&g_audio_thread, NULL, audio_main, NULL) != 0) {
+        xsdk_log_write("files: audio thread failed (no sound)");
+        xsdk_audio_close();
+        return;
+    }
+    g_audio_running = true;
+}
+
+static void audio_stop(void)
+{
+    if (!g_audio_running)
+        return;
+    __atomic_store_n(&g_audio_quit, 1, __ATOMIC_RELEASE);
+    xsdk_audio_close();
+    pthread_join(g_audio_thread, NULL);
+    g_audio_running = false;
+}
+
+/* ------------------------------------------------------------ settings (language, sound) */
+
+#define CONFIG_PATH "game:/FILES_oussi.cfg"
+
+static void config_load(void)
+{
+    FILE *f = fopen(CONFIG_PATH, "r");
+    if (!f) {
+        if (xsdk_system_language() == XSDK_LANGUAGE_SPANISH)
+            g_lang = LANG_ES;
+        return;
+    }
+    int lang = 0, sound = 1;
+    if (fscanf(f, "lang=%d sound=%d", &lang, &sound) == 2) {
+        if (lang >= 0 && lang < LANG_COUNT)
+            g_lang = lang;
+        g_sound_on = sound != 0;
+    }
+    fclose(f);
+}
+
+static void config_save(void)
+{
+    FILE *f = fopen(CONFIG_PATH, "w");
+    if (!f)
+        return;
+    fprintf(f, "lang=%d sound=%d\n", g_lang, g_sound_on ? 1 : 0);
+    fclose(f);
+}
+
+static void lang_step(int dir)
+{
+    g_lang = (g_lang + dir + LANG_COUNT) % LANG_COUNT;
+    config_save();
+}
 
 /* ------------------------------------------------------------ browser state */
 
@@ -440,17 +614,18 @@ static Pad read_pad(void)
 typedef enum { MODE_BROWSE, MODE_MENU, MODE_CONFIRM, MODE_BUSY } Mode;
 
 typedef enum {
-    M_COPY, M_MOVE, M_PASTE, M_DELETE, M_UNZIP, M_NEWDIR, M_MARKALL, M_UNMARK, M_LANG, M_EXIT, M_CLOSE, M_COUNT
+    M_COPY, M_MOVE, M_PASTE, M_DELETE, M_UNZIP, M_NEWDIR, M_MARKALL, M_UNMARK, M_LANG, M_SOUND, M_EXIT, M_CLOSE, M_COUNT
 } MenuItem;
 
 static const int g_menu_text[M_COUNT] = {
-    S_COPY, S_MOVE, S_PASTE, S_DELETE, S_UNZIP, S_NEWDIR, S_MARKALL, S_UNMARK, S_LANG, S_EXIT, S_CLOSE
+    S_COPY, S_MOVE, S_PASTE, S_DELETE, S_UNZIP, S_NEWDIR, S_MARKALL, S_UNMARK, S_LANG, S_SOUND_ON, S_EXIT, S_CLOSE
 };
 
 static Mode g_mode = MODE_BROWSE;
 static int g_menu_cursor;
 static bool g_quit;
 static int g_pending_delete;
+static int g_intro_frames = 150;                   /* about 2.5 s at 60 fps */
 
 static void clip_set(bool move)
 {
@@ -520,8 +695,11 @@ static void menu_run(MenuItem m)
         int zips = 0;
         for (int i = 0; i < n; i++) {
             size_t l = strlen(sel[i]);
-            if (l > 4 && !strcasecmp(sel[i] + l - 4, ".zip") && !fo_is_dir(sel[i]))
-                strcpy(sel[zips++], sel[i]);
+            if (l > 4 && !strcasecmp(sel[i] + l - 4, ".zip") && !fo_is_dir(sel[i])) {
+                if (zips != i)
+                    memcpy(sel[zips], sel[i], FO_PATH);
+                zips++;
+            }
         }
         if (!zips) {
             set_status(COL_ERR, "%s", T(S_NOT_ZIP));
@@ -564,7 +742,13 @@ static void menu_run(MenuItem m)
             memset(g_b.marked, 0, (size_t)g_b.count);
         break;
     case M_LANG:
-        g_lang = (g_lang + 1) % LANG_COUNT;
+        lang_step(1);
+        break;
+    case M_SOUND:
+        g_sound_on = !g_sound_on;
+        config_save();
+        if (g_sound_on)
+            sfx(SFX_SELECT);
         break;
     case M_EXIT:
         g_quit = true;
@@ -589,8 +773,17 @@ static void clamp_cursor(Browser *b)
 
 static void update(const Pad *p)
 {
-    if (p->pressed & (PAD_LB | PAD_RB)) {
-        g_lang = (g_lang + 1) % LANG_COUNT;
+    if (g_intro_frames > 0) {                      /* the opening screen: any button skips it */
+        if (p->pressed)
+            g_intro_frames = 0;
+        return;
+    }
+    if (p->pressed & PAD_LB) {
+        lang_step(-1);
+        sfx(SFX_SELECT);
+    }
+    if (p->pressed & PAD_RB) {
+        lang_step(1);
         sfx(SFX_SELECT);
     }
 
@@ -720,7 +913,7 @@ static void draw_list(void)
             put(SCREEN_W - 200, y, color, "%12s", size);
     }
     if (b->count > LIST_ROWS)
-        put(SCREEN_W - 200, 70, COL_DIM, "%d / %d", b->cursor + 1, b->count);
+        put(SCREEN_W - 200, 80, COL_DIM, "%d / %d", b->cursor + 1, b->count);
 }
 
 static void draw_menu(void)
@@ -733,7 +926,8 @@ static void draw_menu(void)
         int yy = y + (i + 3) * CELL_H;
         if (i == g_menu_cursor)
             bar(yy, COL_BAR, 46);
-        put(x, yy, COL_TEXT, "%s", T(g_menu_text[i]));
+        const char *label = i == M_SOUND ? (g_sound_on ? T(S_SOUND_ON) : T(S_SOUND_OFF)) : T(g_menu_text[i]);
+        put(x, yy, COL_TEXT, "%s", label);
     }
 }
 
@@ -769,14 +963,30 @@ static void draw_busy(void)
     put(x, 335, COL_DIM, "%u files   %s", (unsigned)g_job.fj.files_done, T(S_CANCEL_HINT));
 }
 
+static void draw_intro(void)
+{
+    uint32_t w, h;
+    xsdk_text_measure(T(S_TITLE), 4, &w, &h);
+    xsdk_text_draw((SCREEN_W - (int)w) / 2, 250, 4, COL_TITLE, T(S_TITLE));
+    xsdk_text_measure("oussixit", 2, &w, &h);
+    xsdk_text_draw((SCREEN_W - (int)w) / 2, 360, 2, COL_TEXT, "oussixit");
+    xsdk_text_measure(T(S_DEV), 1, &w, &h);
+    xsdk_text_draw((SCREEN_W - (int)w) / 2, 420, 1, COL_DIM, T(S_DEV));
+}
+
 static void draw_frame(void)
 {
-    put(MARGIN_X, 10, COL_TITLE, "%s", T(S_TITLE));
-    put(MARGIN_X, 40, COL_DIM, "%s", g_b.path[0] ? g_b.path : T(S_DRIVES));
+    if (g_intro_frames > 0) {
+        draw_intro();
+        g_intro_frames--;
+        return;
+    }
+    xsdk_text_draw(MARGIN_X, 6, 2, COL_TITLE, T(S_TITLE));
+    put(SCREEN_W - MARGIN_X - 240, 14, COL_DIM, "%s", T(S_DEV));
+    put(MARGIN_X, 56, COL_DIM, "%s", g_b.path[0] ? g_b.path : T(S_DRIVES));
     int m = marked_count(&g_b);
     if (m)
-        put(SCREEN_W - 200, 40, COL_MARK, T(S_MARKED), m);
-    bar(66, COL_PANEL, 1);       /* thin accent under the header */
+        put(SCREEN_W - 200, 56, COL_MARK, T(S_MARKED), m);
     draw_list();
     if (g_mode == MODE_MENU)
         draw_menu();
@@ -800,27 +1010,30 @@ enum { BUFFERS = 2, SWAP_INTERVAL = 1, BEGIN_TIMEOUT_MS = 5000 };
 
 int main(void)
 {
-    xsdk_log_write("filemanager: start");
+    xsdk_log_write("files: start (FILES oussi, by oussixit)");
+    config_load();
     NTSTATUS st = xsdk_gpu_open();
     if (!NT_SUCCESS(st)) {
-        xsdk_log_write("filemanager: xsdk_gpu_open failed: 0x%08X", (unsigned)st);
+        xsdk_log_write("files: xsdk_gpu_open failed: 0x%08X", (unsigned)st);
         return 1;
     }
     uint32_t width = 0, height = 0;
     st = xsdk_present_open(XSDK_DISPLAY_720P, BUFFERS, SWAP_INTERVAL, &width, &height);
     if (!NT_SUCCESS(st)) {
-        xsdk_log_write("filemanager: xsdk_present_open failed: 0x%08X", (unsigned)st);
+        xsdk_log_write("files: xsdk_present_open failed: 0x%08X", (unsigned)st);
         return 1;
     }
     st = xsdk_text_open();
     if (!NT_SUCCESS(st)) {
-        xsdk_log_write("filemanager: xsdk_text_open failed: 0x%08X", (unsigned)st);
+        xsdk_log_write("files: xsdk_text_open failed: 0x%08X", (unsigned)st);
         xsdk_present_close();
         xsdk_gpu_close();
         return 1;
     }
-    xsdk_log_write("filemanager: display %ux%u", (unsigned)width, (unsigned)height);
+    xsdk_log_write("files: display %ux%u", (unsigned)width, (unsigned)height);
 
+    audio_start();
+    sfx(SFX_INTRO);
     browser_load(&g_b, "");
 
     while (!g_quit) {
@@ -830,7 +1043,7 @@ int main(void)
         uint32_t address;
         st = xsdk_present_begin(&address, BEGIN_TIMEOUT_MS);
         if (!NT_SUCCESS(st)) {
-            xsdk_log_write("filemanager: xsdk_present_begin failed: 0x%08X", (unsigned)st);
+            xsdk_log_write("files: xsdk_present_begin failed: 0x%08X", (unsigned)st);
             break;
         }
         xsdk_gpu_set_target(width, height);
@@ -844,11 +1057,12 @@ int main(void)
         job_finish();
     }
     browser_free(&g_b);
+    audio_stop();
     xsdk_text_close();
     xsdk_present_close();
     st = xsdk_gpu_close();
     if (!NT_SUCCESS(st))
-        xsdk_log_write("filemanager: xsdk_gpu_close failed: 0x%08X", (unsigned)st);
-    xsdk_log_write("filemanager: done");
+        xsdk_log_write("files: xsdk_gpu_close failed: 0x%08X", (unsigned)st);
+    xsdk_log_write("files: done");
     return 0;
 }

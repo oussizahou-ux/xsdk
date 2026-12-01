@@ -590,7 +590,7 @@ int fo_extract_zip(FileJob *j, const char *zip_path, const char *dest_dir)
             if (strlen(namepart) > 30)
                 namepart[30] = 0;
             for (int k = 1; k < 100; k++) {
-                snprintf(alt, sizeof alt, "%s%s%s~%d%s", dirpart, dirpart[0] ? "/" : "", namepart, k, ext);
+                snprintf(alt, sizeof alt, "%.400s%s%.40s~%d%s", dirpart, dirpart[0] ? "/" : "", namepart, k, ext);
                 if (!fo_exists(alt)) {
                     strcpy(target, alt);
                     break;
