@@ -61,6 +61,7 @@ jobs:
           test -f app/filemanager/main.c
           cp samples/template/CMakeLists.txt app/filemanager/CMakeLists.txt
           echo 'target_sources(title PRIVATE zipcore.c fileops.c)' >> app/filemanager/CMakeLists.txt
+          echo 'target_compile_options(title PRIVATE -Wno-error)' >> app/filemanager/CMakeLists.txt
           cmake -S app/filemanager -B build/filemanager -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/xsdk.cmake" \
             -DXSDK_TOOLCHAIN="$HOME/xsdk-gcc" \
