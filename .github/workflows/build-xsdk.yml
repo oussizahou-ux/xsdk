@@ -1,4 +1,4 @@
-name: Build xsdk samples
+name: Build FILES oussi
 on:
   workflow_dispatch:
 
@@ -46,39 +46,25 @@ jobs:
       - name: Build xsdk
         run: make -j"$(nproc)"
 
-      - name: Collect headers and docs
-        if: always()
-        run: |
-          mkdir -p headers
-          cp include/xsdk/*.h headers/ || true
-          cp docs/*.md headers/ || true
-          cp samples/template/CMakeLists.txt headers/template-CMakeLists.txt || true
-          cp samples/template/main.c headers/template-main.c || true
-
-      - name: Build file manager
+      - name: Build FILES oussi
         run: |
           set -euxo pipefail
           test -f app/filemanager/main.c
           cp samples/template/CMakeLists.txt app/filemanager/CMakeLists.txt
-          echo 'target_sources(title PRIVATE zipcore.c fileops.c)' >> app/filemanager/CMakeLists.txt
-          echo 'target_compile_options(title PRIVATE -Wno-error)' >> app/filemanager/CMakeLists.txt
+          sed -i 's/\btitle\b/FILES_oussi/g' app/filemanager/CMakeLists.txt
+          echo 'target_sources(FILES_oussi PRIVATE zipcore.c fileops.c)' >> app/filemanager/CMakeLists.txt
+          echo 'target_compile_options(FILES_oussi PRIVATE -Wno-error)' >> app/filemanager/CMakeLists.txt
           cmake -S app/filemanager -B build/filemanager -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/xsdk.cmake" \
             -DXSDK_TOOLCHAIN="$HOME/xsdk-gcc" \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo
           cmake --build build/filemanager 2>&1 | tee build/filemanager/build.log
-          cp build/filemanager/title.xex build/filemanager/filemanager.xex
+          cp build/filemanager/FILES_oussi.xex "build/filemanager/FILES oussi.xex"
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: filemanager
+          name: FILES-oussi
           path: |
-            build/filemanager/filemanager.xex
+            build/filemanager/FILES oussi.xex
             build/filemanager/build.log
-
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: xsdk-headers
-          path: headers
