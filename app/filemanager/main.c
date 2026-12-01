@@ -97,11 +97,16 @@ static bool g_sound_on = true;
 
 /* ------------------------------------------------------------ drawing */
 
-enum {
-    COL_BG = 0xFF0E1620, COL_TEXT = 0xFFFFFFFF, COL_DIM = 0xFF9AA7B4, COL_TITLE = 0xFFFFD34D,
-    COL_DIR = 0xFF7FD7FF, COL_MARK = 0xFF7CF29A, COL_BAR = 0xFF2F5F9F, COL_ERR = 0xFFFF7B7B,
-    COL_PANEL = 0xFF1B2A3C
-};
+static const uint32_t COL_BG = 0xFF090B10;          /* screen clear */
+static const uint32_t COL_TEXT = 0xFFF2F4F8;
+static const uint32_t COL_DIM = 0xFF8E96A3;
+static const uint32_t COL_TITLE = 0xFFFFC857;       /* warm gold, like the poster */
+static const uint32_t COL_DIR = 0xFF64D2FF;         /* iOS cyan */
+static const uint32_t COL_MARK = 0xFF30D158;        /* iOS green */
+static const uint32_t COL_ERR = 0xFFFF6961;         /* iOS red */
+static const uint32_t COL_ACCENT = 0xFF0A84FF;      /* iOS blue: the selection */
+static const uint32_t COL_GLASS = 0xEA1B2233;       /* panels: dark glass, a little see-through */
+static const uint32_t COL_EDGE = 0xFF5B6B8C;        /* panel outline */
 
 enum { SCREEN_W = 1280, SCREEN_H = 720, CELL_W = 10, CELL_H = 20, MARGIN_X = 20,
        LIST_Y = 100, LIST_ROWS = 28, MAX_COLS = 124 };
@@ -116,14 +121,57 @@ static void put(int x, int y, uint32_t argb, const char *fmt, ...)
     xsdk_text_draw(x, y, 1, argb, buf);
 }
 
-static void bar(int y, uint32_t argb, int cols)
+/* a row of full blocks starting at pixel x: the background of a selection or a panel */
+static void bar_at(int x, int y, uint32_t argb, int cols)
 {
     char buf[3 * MAX_COLS + 1];
     int n = cols > MAX_COLS ? MAX_COLS : cols;
     for (int i = 0; i < n; i++)
         memcpy(buf + 3 * i, "\xE2\x96\x88", 3);     /* U+2588 full block */
     buf[3 * n] = 0;
-    xsdk_text_draw(MARGIN_X - 5, y, 1, argb, buf);
+    xsdk_text_draw(x, y, 1, argb, buf);
+}
+
+static void bar(int y, uint32_t argb, int cols)
+{
+    bar_at(MARGIN_X - 5, y, argb, cols);
+}
+
+/* The panel's pixel box: cols x rows cells, centred on the screen. */
+typedef struct { int x, y, cols, rows; } Panel;
+
+static Panel panel_centered(int cols, int rows, int y)
+{
+    Panel p = { (SCREEN_W - cols * CELL_W) / 2, y, cols, rows };
+    return p;
+}
+
+/* Dark glass with a thin outline: the same look for the menu, the confirmation and the progress box. */
+static void panel_draw(const Panel *p)
+{
+    for (int r = 0; r < p->rows; r++)
+        bar_at(p->x, p->y + r * CELL_H, COL_GLASS, p->cols);
+
+    char line[3 * MAX_COLS + 1];
+    int n = p->cols > MAX_COLS ? MAX_COLS : p->cols;
+    int k = 0;
+    memcpy(line + k, "\xE2\x94\x8C", 3); k += 3;                      /* top left corner */
+    for (int i = 1; i < n - 1; i++) { memcpy(line + k, "\xE2\x94\x80", 3); k += 3; }
+    memcpy(line + k, "\xE2\x94\x90", 3); k += 3;                      /* top right corner */
+    line[k] = 0;
+    xsdk_text_draw(p->x, p->y, 1, COL_EDGE, line);
+
+    k = 0;
+    memcpy(line + k, "\xE2\x94\x94", 3); k += 3;                      /* bottom left corner */
+    for (int i = 1; i < n - 1; i++) { memcpy(line + k, "\xE2\x94\x80", 3); k += 3; }
+    memcpy(line + k, "\xE2\x94\x98", 3); k += 3;                      /* bottom right corner */
+    line[k] = 0;
+    xsdk_text_draw(p->x, p->y + (p->rows - 1) * CELL_H, 1, COL_EDGE, line);
+
+    for (int r = 1; r < p->rows - 1; r++) {                              /* the two sides */
+        xsdk_text_draw(p->x, p->y + r * CELL_H, 1, COL_EDGE, "\xE2\x94\x82");
+        xsdk_text_draw(p->x + (n - 1) * CELL_W, p->y + r * CELL_H, 1, COL_EDGE, "\xE2\x94\x82");
+    }
 }
 
 static void human_size(char *out, size_t cap, uint64_t b)
@@ -901,7 +949,7 @@ static void draw_list(void)
         const FoEntry *e = &b->list[i];
         int y = LIST_Y + row * CELL_H;
         if (i == b->cursor)
-            bar(y, COL_BAR, 120);
+            bar(y, COL_ACCENT, 120);
         uint32_t color = b->marked[i] ? COL_MARK : (e->is_dir ? COL_DIR : COL_TEXT);
         char size[32] = "";
         if (b->path[0] && !e->is_dir)
@@ -918,49 +966,56 @@ static void draw_list(void)
 
 static void draw_menu(void)
 {
-    const int w = 44 * CELL_W, x = (SCREEN_W - w) / 2, y = 150, h = (M_COUNT + 4) * CELL_H;
-    for (int r = 0; r < h / CELL_H; r++)
-        bar(y + r * CELL_H, COL_PANEL, 46);
-    put(x, y + CELL_H, COL_TITLE, "%s", T(S_MENU));
+    const Panel p = panel_centered(50, M_COUNT + 5, 130);
+    panel_draw(&p);
+    const int tx = p.x + 3 * CELL_W;
+    put(tx, p.y + CELL_H * 2, COL_TITLE, "%s", T(S_MENU));
     for (int i = 0; i < M_COUNT; i++) {
-        int yy = y + (i + 3) * CELL_H;
+        int yy = p.y + (i + 4) * CELL_H;
         if (i == g_menu_cursor)
-            bar(yy, COL_BAR, 46);
+            bar_at(p.x + CELL_W, yy, COL_ACCENT, p.cols - 2);
         const char *label = i == M_SOUND ? (g_sound_on ? T(S_SOUND_ON) : T(S_SOUND_OFF)) : T(g_menu_text[i]);
-        put(x, yy, COL_TEXT, "%s", label);
+        put(tx, yy, COL_TEXT, "%s", label);
     }
 }
 
 static void draw_confirm(void)
 {
-    for (int r = 0; r < 4; r++)
-        bar(260 + r * CELL_H, COL_PANEL, 80);
-    put(SCREEN_W / 2 - 38 * CELL_W, 290, COL_TEXT, T(S_CONFIRM), g_pending_delete);
+    char msg[200];
+    snprintf(msg, sizeof msg, T(S_CONFIRM), g_pending_delete);
+    uint32_t w, h;
+    xsdk_text_measure(msg, 1, &w, &h);
+    int cols = (int)(w / CELL_W) + 8;
+    if (cols < 40)
+        cols = 40;
+    const Panel p = panel_centered(cols, 5, 280);
+    panel_draw(&p);
+    xsdk_text_draw(p.x + (p.cols * CELL_W - (int)w) / 2, p.y + 2 * CELL_H, 1, COL_TEXT, msg);
 }
 
 static void draw_busy(void)
 {
-    for (int r = 0; r < 6; r++)
-        bar(240 + r * CELL_H, COL_PANEL, 80);
+    const Panel p = panel_centered(72, 8, 250);
+    panel_draw(&p);
     char cur[FO_NAME];
     fo_job_current(&g_job.fj, cur, sizeof cur);
     uint32_t done = __atomic_load_n(&g_job.fj.done_kb, __ATOMIC_RELAXED), total = g_job.fj.total_kb;
-    int x = SCREEN_W / 2 - 38 * CELL_W;
-    put(x, 260, COL_TITLE, "%s", T(S_WORKING));
-    put(x, 285, COL_TEXT, "%.70s", cur);
+    const int x = p.x + 3 * CELL_W;
+    put(x, p.y + 2 * CELL_H, COL_TITLE, "%s", T(S_WORKING));
+    put(x, p.y + 3 * CELL_H, COL_TEXT, "%.60s", cur);
     char barbuf[3 * 60 + 1];
     int filled = total ? (int)((uint64_t)done * 60 / total) : 0;
     if (filled > 60)
         filled = 60;
-    int p = 0;
+    int q = 0;
     for (int i = 0; i < 60; i++) {
         const char *ch = i < filled ? "\xE2\x96\x88" : "\xE2\x96\x91";   /* full / light block */
-        memcpy(barbuf + p, ch, 3);
-        p += 3;
+        memcpy(barbuf + q, ch, 3);
+        q += 3;
     }
-    barbuf[p] = 0;
-    xsdk_text_draw(x, 310, 1, COL_MARK, barbuf);
-    put(x, 335, COL_DIM, "%u files   %s", (unsigned)g_job.fj.files_done, T(S_CANCEL_HINT));
+    barbuf[q] = 0;
+    xsdk_text_draw(x, p.y + 5 * CELL_H, 1, COL_ACCENT, barbuf);
+    put(x, p.y + 6 * CELL_H, COL_DIM, "%u %s   %s", (unsigned)g_job.fj.files_done, T(S_FILES), T(S_CANCEL_HINT));
 }
 
 static void draw_intro(void)
