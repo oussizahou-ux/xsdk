@@ -1,0 +1,37 @@
+/* ui2d: rounded shapes, soft glows, icons and a picture, drawn on the GPU with one pair of shaders (ui.vert, ui.frag),
+ * the way xsdk's own text is (src/text.c). Positions are pixels from the screen's top left, y down. */
+#ifndef UI2D_H
+#define UI2D_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+enum {
+    ICON_FOLDER, ICON_FILE, ICON_COPY, ICON_MOVE, ICON_PASTE, ICON_TRASH, ICON_ZIP, ICON_NEWFOLDER,
+    ICON_ALL, ICON_CLEAR, ICON_GLOBE, ICON_SOUND, ICON_EXIT, ICON_CLOSE, ICON_COUNT
+};
+
+bool ui_open(void);                       /* false: the shapes can't be drawn, so the text-only look is used */
+void ui_close(void);
+
+/* Call after xsdk_present_begin and xsdk_gpu_set_target; call ui_flush before any text that must lie over the shapes,
+ * and before the frame's resolve. */
+void ui_begin_frame(uint32_t width, uint32_t height);
+void ui_flush(void);
+
+void ui_fill(float x, float y, float w, float h, float radius, uint32_t argb);
+void ui_ring(float x, float y, float w, float h, float radius, float width, uint32_t argb);
+/* A fill whose edge fades over `soft` pixels: a glow when big, with a corner radius at half the side a soft disc. */
+void ui_soft(float x, float y, float w, float h, float radius, float soft, uint32_t argb);
+void ui_icon(int icon, float x, float y, float size, uint32_t argb);
+void ui_wallpaper(void);                  /* the dark gradient behind everything */
+void ui_poster(float alpha);              /* the start screen's picture, centred, full height */
+
+#ifdef __cplusplus
+}
+#endif
+#endif
