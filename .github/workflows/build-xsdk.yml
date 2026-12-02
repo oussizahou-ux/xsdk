@@ -46,25 +46,31 @@ jobs:
       - name: Build xsdk
         run: make -j"$(nproc)"
 
-      - name: Build FILES oussi
+      - name: Build FILES oussi classic
         run: |
           set -euxo pipefail
           test -f app/filemanager/main.c
-          cp samples/template/CMakeLists.txt app/filemanager/CMakeLists.txt
-          sed -i 's/\btitle\b/FILES_oussi/g' app/filemanager/CMakeLists.txt
-          echo 'target_sources(FILES_oussi PRIVATE zipcore.c fileops.c)' >> app/filemanager/CMakeLists.txt
-          echo 'target_compile_options(FILES_oussi PRIVATE -Wno-error)' >> app/filemanager/CMakeLists.txt
-          cmake -S app/filemanager -B build/filemanager -G Ninja \
+          mkdir -p out
+          cmake -S app/filemanager -B build/classic -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/xsdk.cmake" \
+            -DXSDK_TOOLCHAIN="$HOME/xsdk-gcc" \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo -DUI_CLASSIC=ON
+          cmake --build build/classic 2>&1 | tee out/classic-build.log
+          cp build/classic/FILES_oussi.xex "out/FILES oussi classic.xex"
+
+      - name: Build FILES oussi glass
+        continue-on-error: true
+        run: |
+          set -euxo pipefail
+          cmake -S app/filemanager -B build/glass -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/xsdk.cmake" \
             -DXSDK_TOOLCHAIN="$HOME/xsdk-gcc" \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo
-          cmake --build build/filemanager 2>&1 | tee build/filemanager/build.log
-          cp build/filemanager/FILES_oussi.xex "build/filemanager/FILES oussi.xex"
+          cmake --build build/glass 2>&1 | tee out/glass-build.log
+          cp build/glass/FILES_oussi.xex "out/FILES oussi.xex"
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: FILES-oussi
-          path: |
-            build/filemanager/FILES oussi.xex
-            build/filemanager/build.log
+          path: out
