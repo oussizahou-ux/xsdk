@@ -22,6 +22,9 @@
 #include "xsdk/text.h"
 
 #include "fileops.h"
+#ifndef UI_CLASSIC
+#include "ui2d.h"
+#endif
 
 /* ------------------------------------------------------------ buttons (XInput layout) */
 
@@ -109,7 +112,9 @@ static const uint32_t COL_GLASS = 0xEA1B2233;       /* panels: dark glass, a lit
 static const uint32_t COL_EDGE = 0xFF5B6B8C;        /* panel outline */
 
 enum { SCREEN_W = 1280, SCREEN_H = 720, CELL_W = 10, CELL_H = 20, MARGIN_X = 20,
-       LIST_Y = 100, LIST_ROWS = 28, MAX_COLS = 124 };
+       LIST_Y = 100, CLASSIC_ROWS = 28, MAX_COLS = 124 };
+static int g_list_rows = CLASSIC_ROWS;      /* 14 in the glass look */
+static bool g_modern;                        /* the glass look is on: the shapes could be drawn */
 
 static void put(int x, int y, uint32_t argb, const char *fmt, ...)
 {
@@ -478,7 +483,7 @@ static void go_up(Browser *b)
         for (int i = 0; i < b->count; i++) {                /* put the cursor back on the folder we left */
             if (!strcasecmp(b->list[i].name, old)) {
                 b->cursor = i;
-                b->top = i > LIST_ROWS / 2 ? i - LIST_ROWS / 2 : 0;
+                b->top = i > g_list_rows / 2 ? i - g_list_rows / 2 : 0;
                 break;
             }
         }
@@ -673,7 +678,8 @@ static Mode g_mode = MODE_BROWSE;
 static int g_menu_cursor;
 static bool g_quit;
 static int g_pending_delete;
-static int g_intro_frames = 150;                   /* about 2.5 s at 60 fps */
+enum { INTRO_FRAMES = 210 };                        /* 3.5 s at 60 fps */
+static int g_intro_frames = INTRO_FRAMES;
 
 static void clip_set(bool move)
 {
@@ -772,7 +778,7 @@ static void menu_run(MenuItem m)
             for (int i = 0; i < g_b.count; i++)
                 if (!strcmp(g_b.list[i].name, name)) {
                     g_b.cursor = i;
-                    g_b.top = i > LIST_ROWS / 2 ? i - LIST_ROWS / 2 : 0;
+                    g_b.top = i > g_list_rows / 2 ? i - g_list_rows / 2 : 0;
                 }
             sfx(SFX_DONE);
         } else {
@@ -815,8 +821,8 @@ static void clamp_cursor(Browser *b)
         b->cursor = 0;
     if (b->cursor < b->top)
         b->top = b->cursor;
-    if (b->cursor >= b->top + LIST_ROWS)
-        b->top = b->cursor - LIST_ROWS + 1;
+    if (b->cursor >= b->top + g_list_rows)
+        b->top = b->cursor - g_list_rows + 1;
 }
 
 static void update(const Pad *p)
@@ -942,7 +948,7 @@ static void draw_list(void)
         put(MARGIN_X, LIST_Y, COL_DIM, "%s", T(S_EMPTY));
         return;
     }
-    for (int row = 0; row < LIST_ROWS; row++) {
+    for (int row = 0; row < g_list_rows; row++) {
         int i = b->top + row;
         if (i >= b->count)
             break;
@@ -960,7 +966,7 @@ static void draw_list(void)
         if (size[0])
             put(SCREEN_W - 200, y, color, "%12s", size);
     }
-    if (b->count > LIST_ROWS)
+    if (b->count > g_list_rows)
         put(SCREEN_W - 200, 80, COL_DIM, "%d / %d", b->cursor + 1, b->count);
 }
 
@@ -1018,6 +1024,174 @@ static void draw_busy(void)
     put(x, p.y + 6 * CELL_H, COL_DIM, "%u %s   %s", (unsigned)g_job.fj.files_done, T(S_FILES), T(S_CANCEL_HINT));
 }
 
+#ifndef UI_CLASSIC
+/* ------------------------------------------------------------ the glass look */
+
+enum { MROW_H = 34, MLIST_Y = 140, MLIST_X = 60, MLIST_W = 1160, MPILL_R = 15 };
+
+static const uint32_t C_PILL = 0x4D0A84FF, C_PILL_EDGE = 0xFF78E1FF, C_PILL_GLOW = 0x703CC8FF;
+static const uint32_t C_GLASS = 0xD81B2233, C_GLASS_TINT = 0x14FFFFFF, C_GLASS_EDGE = 0x66FFFFFF, C_SHADOW = 0x78000000;
+
+static const int g_menu_icon[M_COUNT] = { ICON_COPY, ICON_MOVE, ICON_PASTE, ICON_TRASH, ICON_ZIP, ICON_NEWFOLDER,
+    ICON_ALL, ICON_CLEAR, ICON_GLOBE, ICON_SOUND, ICON_EXIT, ICON_CLOSE };
+static const uint32_t g_menu_icon_color[M_COUNT] = { 0xFF5AAAFF, 0xFF5AAAFF, 0xFFFFD60A, 0xFFFF6961, 0xFF30D158,
+    0xFF64D2FF, 0xFF30D158, 0xFFFF9F0A, 0xFF5AAAFF, 0xFFBF5AF2, 0xFFFF6961, 0xFF8E96A3 };
+
+static void selection_pill(float x, float y, float w, float h, float r)
+{
+    ui_soft(x, y, w, h, r, 26.0f, C_PILL_GLOW);
+    ui_fill(x, y, w, h, r, C_PILL);
+    ui_ring(x, y, w, h, r, 2.0f, C_PILL_EDGE);
+}
+
+static void glass_panel(float x, float y, float w, float h, float r)
+{
+    ui_soft(x - 6.0f, y + 4.0f, w + 12.0f, h + 12.0f, r + 6.0f, 36.0f, C_SHADOW);
+    ui_fill(x, y, w, h, r, C_GLASS);
+    ui_fill(x, y, w, h, r, C_GLASS_TINT);
+    ui_ring(x, y, w, h, r, 1.5f, C_GLASS_EDGE);
+}
+
+static void put_centered(float cx, int y, uint32_t argb, const char *text)
+{
+    uint32_t w, h;
+    xsdk_text_measure(text, 1, &w, &h);
+    xsdk_text_draw((int)(cx - (float)w / 2.0f), y, 1, argb, text);
+}
+
+static void draw_intro_modern(void)
+{
+    ui_fill(0, 0, 1280, 720, 0, 0xFF000000);
+    const int elapsed = INTRO_FRAMES - g_intro_frames;
+    float a_in = (float)elapsed / 30.0f, a_out = (float)g_intro_frames / 30.0f;
+    float alpha = a_in < a_out ? a_in : a_out;
+    if (alpha > 1.0f)
+        alpha = 1.0f;
+    if (alpha < 0.0f)
+        alpha = 0.0f;
+    ui_poster(alpha);
+    ui_flush();
+}
+
+static void draw_frame_modern(void)
+{
+    if (g_intro_frames > 0) {
+        draw_intro_modern();
+        g_intro_frames--;
+        return;
+    }
+    const Browser *b = &g_b;
+
+    /* ---- shapes under the first text: wallpaper, divider, the list's pills and icons, the help bar */
+    ui_wallpaper();
+    ui_fill(MLIST_X, 124, MLIST_W, 1, 0, 0x26FFFFFF);
+    for (int row = 0; row < g_list_rows; row++) {
+        int i = b->top + row;
+        if (i >= b->count)
+            break;
+        const FoEntry *e = &b->list[i];
+        float y = (float)(MLIST_Y + row * MROW_H);
+        const float ph = (float)(MROW_H - 4);
+        if (b->marked[i])
+            ui_fill(MLIST_X - 8, y, MLIST_W + 16, ph, MPILL_R, 0x4030D158);
+        if (i == b->cursor)
+            selection_pill(MLIST_X - 8, y, MLIST_W + 16, ph, MPILL_R);
+        int icon = b->marked[i] ? ICON_ALL : (e->is_dir ? ICON_FOLDER : ICON_FILE);
+        uint32_t color = b->marked[i] ? 0xFF30D158 : (e->is_dir ? 0xFF64D2FF : 0xFFDCE1EA);
+        ui_icon(icon, MLIST_X + 6, y + (ph - 24.0f) / 2.0f, 24.0f, color);
+    }
+    ui_fill(MLIST_X, 650, MLIST_W, 46, 23, 0x40141A26);
+    ui_ring(MLIST_X, 650, MLIST_W, 46, 23, 1.5f, 0x38FFFFFF);
+    ui_flush();
+
+    /* ---- the text over them */
+    xsdk_text_draw(MLIST_X, 34, 2, COL_TEXT, T(S_TITLE));
+    put(MLIST_X + MLIST_W - 240, 48, COL_DIM, "%s", T(S_DEV));
+    put(MLIST_X + 2, 92, COL_DIM, "%s", b->path[0] ? b->path : T(S_DRIVES));
+    int m = marked_count(b);
+    if (m)
+        put(MLIST_X + MLIST_W - 360, 92, COL_MARK, T(S_MARKED), m);
+    if (b->count > g_list_rows)
+        put(MLIST_X + MLIST_W - 120, 92, COL_DIM, "%d / %d", b->cursor + 1, b->count);
+    if (b->count == 0)
+        put(MLIST_X + 40, MLIST_Y + 6, COL_DIM, "%s", T(S_EMPTY));
+    for (int row = 0; row < g_list_rows; row++) {
+        int i = b->top + row;
+        if (i >= b->count)
+            break;
+        const FoEntry *e = &b->list[i];
+        int y = MLIST_Y + row * MROW_H + 5;
+        uint32_t color = b->marked[i] ? COL_MARK : (e->is_dir ? COL_DIR : COL_TEXT);
+        char name[96];
+        snprintf(name, sizeof name, "%.84s%s", e->name, e->is_dir ? "/" : "");
+        put(MLIST_X + 44, y, color, "%s", name);
+        if (b->path[0] && !e->is_dir) {
+            char size[32];
+            human_size(size, sizeof size, e->size);
+            put(MLIST_X + MLIST_W - 130, y, color, "%12s", size);
+        }
+    }
+    if (g_status_frames > 0) {
+        put(MLIST_X + 2, 622, g_status_color, "%.110s", g_status);
+        g_status_frames--;
+    } else if (g_clip.count) {
+        put(MLIST_X + 2, 622, COL_DIM, g_clip.move ? T(S_CLIP_MOVE) : T(S_CLIP_COPY), g_clip.count);
+    }
+    put_centered(640.0f, 663, 0xFFB4BCC8, T(S_HELP));
+
+    /* ---- a dialog over everything */
+    if (g_mode == MODE_MENU) {
+        const float x = 400, y = 96, w = 480, h = 528;
+        glass_panel(x, y, w, h, 30);
+        for (int i = 0; i < M_COUNT; i++) {
+            float yy = y + 78 + (float)(i * MROW_H);
+            if (i == g_menu_cursor)
+                selection_pill(x + 18, yy - 2, w - 36, 32, 16);
+            ui_icon(g_menu_icon[i], x + 36, yy + 1, 24, g_menu_icon_color[i]);
+        }
+        ui_flush();
+        put_centered(x + w / 2, (int)y + 28, COL_TITLE, T(S_MENU));
+        for (int i = 0; i < M_COUNT; i++) {
+            const char *label = i == M_SOUND ? (g_sound_on ? T(S_SOUND_ON) : T(S_SOUND_OFF)) : T(g_menu_text[i]);
+            put((int)x + 80, (int)(y + 78) + i * MROW_H + 4, COL_TEXT, "%s", label);
+        }
+    } else if (g_mode == MODE_CONFIRM) {
+        char msg[200];
+        snprintf(msg, sizeof msg, T(S_CONFIRM), g_pending_delete);
+        uint32_t tw, th;
+        xsdk_text_measure(msg, 1, &tw, &th);
+        float w = (float)tw + 150.0f, x = (1280.0f - w) / 2.0f, y = 280;
+        glass_panel(x, y, w, 120, 26);
+        ui_icon(ICON_TRASH, x + 34, y + 44, 32, 0xFFFF6961);
+        ui_flush();
+        xsdk_text_draw((int)x + 90, (int)y + 50, 1, COL_TEXT, msg);
+    } else if (g_mode == MODE_BUSY) {
+        const float x = 260, y = 250, w = 760, h = 200;
+        glass_panel(x, y, w, h, 28);
+        uint32_t done = __atomic_load_n(&g_job.fj.done_kb, __ATOMIC_RELAXED), total = g_job.fj.total_kb;
+        float track_w = w - 80.0f;
+        float fraction = total ? (float)done / (float)total : 0.0f;
+        if (fraction > 1.0f)
+            fraction = 1.0f;
+        ui_fill(x + 40, y + 112, track_w, 14, 7, 0x33FFFFFF);
+        if (fraction > 0.0f) {
+            float fw = track_w * fraction;
+            if (fw < 14.0f)
+                fw = 14.0f;
+            ui_soft(x + 40, y + 112, fw, 14, 7, 18.0f, 0x6040A0FF);
+            ui_fill(x + 40, y + 112, fw, 14, 7, 0xFF0A84FF);
+        }
+        ui_flush();
+        char cur[FO_NAME];
+        fo_job_current(&g_job.fj, cur, sizeof cur);
+        put((int)x + 40, (int)y + 30, COL_TITLE, "%s", T(S_WORKING));
+        put((int)x + 40, (int)y + 66, COL_TEXT, "%.64s", cur);
+        put((int)x + 40, (int)y + 146, COL_DIM, "%u %s   %s", (unsigned)g_job.fj.files_done, T(S_FILES), T(S_CANCEL_HINT));
+    }
+    ui_flush();
+}
+#endif
+
 static void draw_intro(void)
 {
     uint32_t w, h;
@@ -1031,6 +1205,12 @@ static void draw_intro(void)
 
 static void draw_frame(void)
 {
+#ifndef UI_CLASSIC
+    if (g_modern) {
+        draw_frame_modern();
+        return;
+    }
+#endif
     if (g_intro_frames > 0) {
         draw_intro();
         g_intro_frames--;
@@ -1086,6 +1266,12 @@ int main(void)
         return 1;
     }
     xsdk_log_write("files: display %ux%u", (unsigned)width, (unsigned)height);
+#ifndef UI_CLASSIC
+    g_modern = ui_open();
+    if (g_modern)
+        g_list_rows = 14;
+    xsdk_log_write("files: glass look %s", g_modern ? "on" : "off (text only)");
+#endif
 
     audio_start();
     sfx(SFX_INTRO);
@@ -1102,7 +1288,15 @@ int main(void)
             break;
         }
         xsdk_gpu_set_target(width, height);
+#ifndef UI_CLASSIC
+        if (g_modern)
+            ui_begin_frame(width, height);
+#endif
         draw_frame();
+#ifndef UI_CLASSIC
+        if (g_modern)
+            ui_flush();
+#endif
         xsdk_gpu_resolve(address, width, height, COL_BG);
         xsdk_present_end();
     }
@@ -1113,6 +1307,10 @@ int main(void)
     }
     browser_free(&g_b);
     audio_stop();
+#ifndef UI_CLASSIC
+    if (g_modern)
+        ui_close();
+#endif
     xsdk_text_close();
     xsdk_present_close();
     st = xsdk_gpu_close();
