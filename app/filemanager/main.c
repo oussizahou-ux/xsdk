@@ -116,7 +116,9 @@ static const uint32_t COL_EDGE = 0xFF5B6B8C;
 enum { SCREEN_W = 1280, SCREEN_H = 720, CELL_W = 10, CELL_H = 20, MARGIN_X = 20,
        LIST_Y = 100, CLASSIC_ROWS = 28, MAX_COLS = 124 };
 static int g_list_rows = CLASSIC_ROWS;
+#ifndef UI_CLASSIC
 static bool g_modern;
+#endif
 
 static void put(int x, int y, uint32_t argb, const char *fmt, ...)
 {
