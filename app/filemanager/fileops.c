@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 #define COPY_BUF (256u * 1024u)
+#define ARC_BUF (64u * 1024u)
 #define MAX_ENTRIES 8192
 
 /* ------------------------------------------------------------ job */
@@ -273,7 +274,7 @@ static int copy_file(FileJob *j, const char *src, const char *dst)
     free(buf);
     close(in);
     if (rc == FO_OK && fsync(out) != 0)
-        rc = FO_OK;                     /* some FAT drivers refuse fsync; the data is written */
+        rc = FO_OK;
     close(out);
     if (rc != FO_OK)
         unlink(dst);
@@ -336,7 +337,7 @@ int fo_copy_tree(FileJob *j, const char *src, const char *dst)
         return FO_ERR_IO;
     int rc = copy_tree_inner(j, src, dst);
     if (rc == FO_ERR_CANCEL)
-        fo_delete_tree(NULL, dst);      /* leave nothing half-copied */
+        fo_delete_tree(NULL, dst);
     return rc;
 }
 
@@ -386,13 +387,11 @@ int fo_move(FileJob *j, const char *src, const char *dst)
         __atomic_add_fetch(&j->files_done, 1, __ATOMIC_RELAXED);
         return FO_OK;
     }
-    /* another drive (or a driver that cannot rename folders): copy, then delete the source */
     int rc = fo_copy_tree(j, src, dst);
     if (rc != FO_OK)
         return rc;
-    if (j->errors) {                     /* something failed to copy: keep the source */
+    if (j->errors)
         return FO_ERR_IO;
-    }
     return fo_delete_tree(j, src);
 }
 
@@ -570,7 +569,7 @@ int fo_extract_zip(FileJob *j, const char *zip_path, const char *dest_dir)
                 continue;
             }
         }
-        if (fo_path_is_fatx(dest_dir) && fo_exists(target)) {   /* two names squeezed into one: keep both */
+        if (fo_path_is_fatx(dest_dir) && fo_exists(target)) {
             char dirpart[FO_PATH], namepart[FO_NAME], alt[FO_PATH];
             strcpy(dirpart, target);
             char *slash = strrchr(dirpart, '/');
@@ -624,4 +623,381 @@ int fo_extract_zip(FileJob *j, const char *zip_path, const char *dest_dir)
     }
     close(fd);
     return result;
+}
+
+/* ------------------------------------------------------------ 7z & RAR */
+
+static uint32_t arc_rd32_le(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static uint64_t arc_rd64_le(const uint8_t *p)
+{
+    return (uint64_t)arc_rd32_le(p) | ((uint64_t)arc_rd32_le(p + 4) << 32);
+}
+
+static int arc_read_exact(int fd, uint64_t off, void *buf, uint32_t len)
+{
+    uint8_t *p = (uint8_t *)buf;
+    while (len > 0) {
+        ssize_t n = pread(fd, p, len, (off_t)off);
+        if (n <= 0)
+            return -1;
+        p += n;
+        off += (uint64_t)n;
+        len -= (uint32_t)n;
+    }
+    return 0;
+}
+
+static int arc_copy_range(FileJob *j, int in_fd, uint64_t src_off, uint64_t size,
+                          const char *out_path, uint64_t *carry)
+{
+    int out_fd = open(out_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (out_fd < 0) {
+        note_error(j, "cannot create", out_path);
+        return FO_ERR_IO;
+    }
+
+    uint8_t *buf = (uint8_t *)malloc(ARC_BUF);
+    if (!buf) {
+        close(out_fd);
+        unlink(out_path);
+        return FO_ERR_NOMEM;
+    }
+
+    int rc = FO_OK;
+    uint64_t off = src_off;
+    uint64_t rem = size;
+
+    while (rem > 0) {
+        if (cancelled(j)) {
+            rc = FO_ERR_CANCEL;
+            break;
+        }
+        uint32_t chunk = rem > ARC_BUF ? ARC_BUF : (uint32_t)rem;
+        if (arc_read_exact(in_fd, off, buf, chunk) != 0) {
+            note_error(j, "read error", out_path);
+            rc = FO_ERR_IO;
+            break;
+        }
+        uint32_t w_off = 0;
+        while (w_off < chunk) {
+            ssize_t w = write(out_fd, buf + w_off, chunk - w_off);
+            if (w <= 0) {
+                note_error(j, "write error", out_path);
+                rc = FO_ERR_IO;
+                break;
+            }
+            w_off += (uint32_t)w;
+        }
+        if (rc != FO_OK)
+            break;
+        off += chunk;
+        rem -= chunk;
+        progress(j, chunk, carry);
+    }
+
+    free(buf);
+    if (rc == FO_OK)
+        fsync(out_fd);
+    close(out_fd);
+
+    if (rc != FO_OK) {
+        unlink(out_path);
+        return rc;
+    }
+
+    __atomic_add_fetch(&j->files_done, 1, __ATOMIC_RELAXED);
+    return FO_OK;
+}
+
+static int arc_prepare_target(FileJob *j, const char *dest_dir, const char *raw_name,
+                              int is_dir, char *out_target, size_t cap)
+{
+    if (!raw_name || !raw_name[0])
+        return FO_ERR_PATH;
+    if (raw_name[0] == '/' || raw_name[0] == '\\') {
+        note_error(j, "unsafe path skipped", raw_name);
+        return FO_ERR_PATH;
+    }
+    for (const char *p = raw_name; *p; p++) {
+        if (*p == ':' || (unsigned char)*p < 32) {
+            note_error(j, "unsafe path skipped", raw_name);
+            return FO_ERR_PATH;
+        }
+    }
+    const char *cur = raw_name;
+    while (*cur) {
+        const char *q = cur;
+        while (*q && *q != '/' && *q != '\\')
+            q++;
+        size_t clen = (size_t)(q - cur);
+        if (clen == 2 && cur[0] == '.' && cur[1] == '.') {
+            note_error(j, "unsafe path skipped", raw_name);
+            return FO_ERR_PATH;
+        }
+        cur = *q ? q + 1 : q;
+    }
+
+    if (build_target(out_target, cap, dest_dir, raw_name) != FO_OK) {
+        note_error(j, "path too long", raw_name);
+        return FO_ERR_PATH;
+    }
+
+    if (is_dir) {
+        if (fo_mkdirs(out_target) != FO_OK) {
+            note_error(j, "cannot create folder", out_target);
+            return FO_ERR_IO;
+        }
+        return FO_OK;
+    }
+
+    char parent[FO_PATH];
+    snprintf(parent, sizeof parent, "%s", out_target);
+    char *slash = strrchr(parent, '/');
+    if (slash) {
+        *slash = 0;
+        if (fo_mkdirs(parent) != FO_OK) {
+            note_error(j, "cannot create folder", parent);
+            return FO_ERR_IO;
+        }
+    }
+
+    if (fo_path_is_fatx(dest_dir) && fo_exists(out_target)) {
+        char dirpart[FO_PATH], namepart[FO_NAME], alt[FO_PATH];
+        snprintf(dirpart, sizeof dirpart, "%s", out_target);
+        char *sp = strrchr(dirpart, '/');
+        if (sp) {
+            snprintf(namepart, sizeof namepart, "%s", sp + 1);
+            *sp = 0;
+        } else {
+            snprintf(namepart, sizeof namepart, "%s", dirpart);
+            dirpart[0] = 0;
+        }
+        char ext[16] = "";
+        char *dot = strrchr(namepart, '.');
+        if (dot && strlen(dot) <= 8) {
+            snprintf(ext, sizeof ext, "%s", dot);
+            *dot = 0;
+        }
+        if (strlen(namepart) > 30)
+            namepart[30] = 0;
+        for (int k = 1; k < 100; k++) {
+            snprintf(alt, sizeof alt, "%.400s%s%.40s~%d%s",
+                     dirpart, dirpart[0] ? "/" : "", namepart, k, ext);
+            if (!fo_exists(alt)) {
+                snprintf(out_target, cap, "%s", alt);
+                break;
+            }
+        }
+    }
+    return FO_OK;
+}
+
+static int fo_extract_7z(FileJob *j, const char *arc_path, const char *dest_dir)
+{
+    int fd = open(arc_path, O_RDONLY);
+    if (fd < 0) {
+        note_error(j, "cannot open", arc_path);
+        return FO_ERR_IO;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size < 32) {
+        close(fd);
+        note_error(j, "invalid 7z file", arc_path);
+        return FO_ERR_ARC;
+    }
+    uint8_t hdr[32];
+    if (arc_read_exact(fd, 0, hdr, 32) != 0) {
+        close(fd);
+        note_error(j, "read error", arc_path);
+        return FO_ERR_IO;
+    }
+    static const uint8_t sig7z[6] = { 0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C };
+    if (memcmp(hdr, sig7z, 6) != 0) {
+        close(fd);
+        note_error(j, "bad 7z signature", arc_path);
+        return FO_ERR_ARC;
+    }
+    uint64_t next_hdr_off = arc_rd64_le(hdr + 12);
+    uint64_t next_hdr_size = arc_rd64_le(hdr + 20);
+    if (32ull + next_hdr_off + next_hdr_size > (uint64_t)st.st_size) {
+        close(fd);
+        note_error(j, "truncated 7z header", arc_path);
+        return FO_ERR_ARC;
+    }
+    if (fo_mkdirs(dest_dir) != FO_OK) {
+        close(fd);
+        note_error(j, "cannot create folder", dest_dir);
+        return FO_ERR_IO;
+    }
+    set_current(j, fo_basename(arc_path));
+    close(fd);
+    note_error(j, "7z LZMA codec pending", arc_path);
+    return FO_ERR_ARC;
+}
+
+static int fo_extract_rar(FileJob *j, const char *arc_path, const char *dest_dir)
+{
+    int fd = open(arc_path, O_RDONLY);
+    if (fd < 0) {
+        note_error(j, "cannot open", arc_path);
+        return FO_ERR_IO;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size < 7) {
+        close(fd);
+        note_error(j, "invalid rar file", arc_path);
+        return FO_ERR_ARC;
+    }
+    uint8_t sig[8];
+    if (arc_read_exact(fd, 0, sig, 8) != 0) {
+        close(fd);
+        note_error(j, "read error", arc_path);
+        return FO_ERR_IO;
+    }
+    static const uint8_t rar4_sig[7] = { 0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x00 };
+    static const uint8_t rar5_sig[8] = { 0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x01, 0x00 };
+    if (memcmp(sig, rar5_sig, 8) == 0) {
+        close(fd);
+        note_error(j, "RAR5 unsupported yet", arc_path);
+        return FO_ERR_ARC;
+    }
+    if (memcmp(sig, rar4_sig, 7) != 0) {
+        close(fd);
+        note_error(j, "bad rar signature", arc_path);
+        return FO_ERR_ARC;
+    }
+    if (fo_mkdirs(dest_dir) != FO_OK) {
+        close(fd);
+        note_error(j, "cannot create folder", dest_dir);
+        return FO_ERR_IO;
+    }
+
+    uint64_t off = 7;
+    uint64_t fsize = (uint64_t)st.st_size;
+    uint64_t carry = 0;
+    int extracted_any = 0;
+    int unsupported_comp = 0;
+    int result = FO_OK;
+
+    while (off + 7 <= fsize) {
+        if (cancelled(j)) {
+            result = FO_ERR_CANCEL;
+            break;
+        }
+        uint8_t bh[7];
+        if (arc_read_exact(fd, off, bh, 7) != 0) {
+            note_error(j, "read error", arc_path);
+            result = FO_ERR_IO;
+            break;
+        }
+        uint16_t h_flags = (uint16_t)(bh[3] | ((uint16_t)bh[4] << 8));
+        uint16_t h_size = (uint16_t)(bh[5] | ((uint16_t)bh[6] << 8));
+        uint8_t h_type = bh[2];
+        if (h_size < 7 || off + h_size > fsize)
+            break;
+
+        uint64_t add_size = 0;
+        if (h_flags & 0x8000u) {
+            if (off + h_size + 4 > fsize)
+                break;
+            uint8_t extra[4];
+            if (arc_read_exact(fd, off + h_size, extra, 4) != 0) {
+                result = FO_ERR_IO;
+                break;
+            }
+            add_size = arc_rd32_le(extra);
+        }
+
+        if (h_type == 0x74u && h_size >= 32) {
+            uint8_t fh[25];
+            if (arc_read_exact(fd, off + 7, fh, 25) != 0) {
+                result = FO_ERR_IO;
+                break;
+            }
+            uint64_t pack_size = arc_rd32_le(fh);
+            uint8_t method = fh[18];
+            uint16_t name_size = (uint16_t)(fh[19] | ((uint16_t)fh[20] << 8));
+            uint64_t data_off = off + h_size;
+
+            if (h_flags & 0x0100u) {
+                if (data_off + 8 > fsize)
+                    break;
+                uint8_t sz64[8];
+                if (arc_read_exact(fd, data_off, sz64, 8) != 0) {
+                    result = FO_ERR_IO;
+                    break;
+                }
+                pack_size = (pack_size & 0xFFFFFFFFull) | (arc_rd32_le(sz64) << 32);
+                data_off += 8;
+            } else if (add_size > 0) {
+                pack_size = (pack_size & 0xFFFFFFFFull) | (add_size << 32);
+            }
+
+            uint64_t name_off = off + 32;
+            if (name_size > 0 && name_size < FO_NAME && name_off + name_size <= off + h_size) {
+                char name_buf[FO_NAME];
+                if (arc_read_exact(fd, name_off, name_buf, name_size) == 0) {
+                    name_buf[name_size] = 0;
+                    for (uint16_t k = 0; k < name_size; k++) {
+                        if (name_buf[k] == '\0') {
+                            name_buf[k] = '\0';
+                            break;
+                        }
+                    }
+                    int is_dir = ((h_flags & 0x00E0u) == 0x00E0u) ? 1 : 0;
+                    set_current(j, fo_basename(name_buf));
+                    char target[FO_PATH];
+                    if (arc_prepare_target(j, dest_dir, name_buf, is_dir,
+                                           target, sizeof target) == FO_OK && !is_dir) {
+                        if (method == 0x30u) {
+                            if (data_off + pack_size <= fsize) {
+                                int c_rc = arc_copy_range(j, fd, data_off, pack_size,
+                                                          target, &carry);
+                                if (c_rc == FO_ERR_CANCEL) {
+                                    result = FO_ERR_CANCEL;
+                                    break;
+                                }
+                                if (c_rc == FO_OK)
+                                    extracted_any = 1;
+                            }
+                        } else {
+                            unsupported_comp++;
+                        }
+                    }
+                }
+            }
+            off = data_off + pack_size;
+            continue;
+        }
+
+        off += (uint64_t)h_size + add_size;
+        if (h_type == 0x7Bu)
+            break;
+    }
+
+    close(fd);
+    if (result == FO_OK && !extracted_any && unsupported_comp > 0) {
+        note_error(j, "RAR compressed needs codec", arc_path);
+        return FO_ERR_ARC;
+    }
+    return result;
+}
+
+int fo_extract_archive(FileJob *j, const char *arc_path, const char *dest_dir)
+{
+    if (!j || !arc_path || !dest_dir)
+        return FO_ERR_PATH;
+    size_t len = strlen(arc_path);
+    if (len > 4 && !strcasecmp(arc_path + len - 4, ".zip"))
+        return fo_extract_zip(j, arc_path, dest_dir);
+    if (len > 3 && !strcasecmp(arc_path + len - 3, ".7z"))
+        return fo_extract_7z(j, arc_path, dest_dir);
+    if (len > 4 && !strcasecmp(arc_path + len - 4, ".rar"))
+        return fo_extract_rar(j, arc_path, dest_dir);
+    note_error(j, "unsupported archive", arc_path);
+    return FO_ERR_ARC;
 }
