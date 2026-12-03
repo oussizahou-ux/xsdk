@@ -32,6 +32,12 @@ static uint32_t crc_update(uint32_t crc, const uint8_t *p, uint32_t n)
     return ~crc;
 }
 
+uint32_t zc_crc32(uint32_t crc, const uint8_t *data, uint32_t n)
+{
+    crc_init();
+    return crc_update(crc, data, n);
+}
+
 /* ------------------------------------------------------------ helpers */
 
 static uint32_t rd16(const uint8_t *p) { return p[0] | (p[1] << 8); }

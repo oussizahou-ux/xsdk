@@ -62,6 +62,8 @@ int zc_extract(zc_archive *a, const zc_entry *e, zc_sink sink, void *sink_ctx);
 /* 1 if the entry name is a safe relative path (no "..", no leading slash, no drive). */
 int zc_safe_path(const char *name);
 const char *zc_strerror(int code);
+/* CRC-32 (the zip and 7z one) of n more bytes; start from 0. */
+uint32_t zc_crc32(uint32_t crc, const uint8_t *data, uint32_t n);
 
 #ifdef __cplusplus
 }

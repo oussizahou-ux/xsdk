@@ -1,4 +1,4 @@
-/* fileops: copy / move / delete / unzip / archives on top of plain POSIX calls.
+/* fileops: copy / move / delete / unzip on top of plain POSIX calls.
  * No xsdk dependency, so it is tested on a PC and runs unchanged on the Xbox 360. */
 #ifndef FILEOPS_H
 #define FILEOPS_H
@@ -21,8 +21,7 @@ enum {
     FO_ERR_INTO_SELF = -3,
     FO_ERR_NOMEM = -4,
     FO_ERR_ZIP = -5,
-    FO_ERR_PATH = -6,
-    FO_ERR_ARC = -7
+    FO_ERR_PATH = -6
 };
 
 typedef struct {
@@ -63,7 +62,7 @@ int fo_copy_tree(FileJob *j, const char *src, const char *dst);  /* dst must not
 int fo_delete_tree(FileJob *j, const char *path);
 int fo_move(FileJob *j, const char *src, const char *dst);       /* rename, else copy + delete */
 int fo_extract_zip(FileJob *j, const char *zip_path, const char *dest_dir);
-int fo_extract_archive(FileJob *j, const char *arc_path, const char *dest_dir);
+int fo_extract_7z(FileJob *j, const char *archive_path, const char *dest_dir);
 
 /* Make one path component legal on the console's hard disk (FATX): allowed characters, 42 chars. */
 void fo_fatx_component(char *name);

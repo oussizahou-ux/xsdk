@@ -1,6 +1,6 @@
 #include "fileops.h"
-#include "arc_codec.h"
 #include "zipcore.h"
+#include "sevenzip.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -44,20 +44,13 @@ void fo_job_current(FileJob *j, char *out, size_t cap)
 
 static void note_error(FileJob *j, const char *what, const char *path)
 {
+    __atomic_add_fetch(&j->errors, 1, __ATOMIC_RELAXED);
     pthread_mutex_lock(&j->lock);
-    j->errors++;
     snprintf(j->detail, sizeof j->detail, "%s: %s", what, path);
     pthread_mutex_unlock(&j->lock);
 }
 
-static int cancelled(FileJob *j)
-{
-    int c = 0;
-    pthread_mutex_lock(&j->lock);
-    c = j->cancel;
-    pthread_mutex_unlock(&j->lock);
-    return c;
-}
+static int cancelled(FileJob *j) { return __atomic_load_n(&j->cancel, __ATOMIC_RELAXED); }
 
 static void progress(FileJob *j, uint64_t bytes, uint64_t *carry)
 {
@@ -65,17 +58,8 @@ static void progress(FileJob *j, uint64_t bytes, uint64_t *carry)
     uint32_t kb = (uint32_t)(*carry >> 10);
     if (kb) {
         *carry &= 1023u;
-        pthread_mutex_lock(&j->lock);
-        j->done_kb += kb;
-        pthread_mutex_unlock(&j->lock);
+        __atomic_add_fetch(&j->done_kb, kb, __ATOMIC_RELAXED);
     }
-}
-
-static void inc_done(FileJob *j)
-{
-    pthread_mutex_lock(&j->lock);
-    j->files_done++;
-    pthread_mutex_unlock(&j->lock);
 }
 
 /* ------------------------------------------------------------ paths */
@@ -290,12 +274,12 @@ static int copy_file(FileJob *j, const char *src, const char *dst)
     free(buf);
     close(in);
     if (rc == FO_OK && fsync(out) != 0)
-        rc = FO_OK;
+        rc = FO_OK;                     /* some FAT drivers refuse fsync; the data is written */
     close(out);
     if (rc != FO_OK)
         unlink(dst);
     else
-        inc_done(j);
+        __atomic_add_fetch(&j->files_done, 1, __ATOMIC_RELAXED);
     return rc;
 }
 
@@ -353,7 +337,7 @@ int fo_copy_tree(FileJob *j, const char *src, const char *dst)
         return FO_ERR_IO;
     int rc = copy_tree_inner(j, src, dst);
     if (rc == FO_ERR_CANCEL)
-        fo_delete_tree(NULL, dst);
+        fo_delete_tree(NULL, dst);      /* leave nothing half-copied */
     return rc;
 }
 
@@ -389,7 +373,7 @@ int fo_delete_tree(FileJob *j, const char *path)
         return FO_ERR_IO;
     }
     if (j)
-        inc_done(j);
+        __atomic_add_fetch(&j->files_done, 1, __ATOMIC_RELAXED);
     return FO_OK;
 }
 
@@ -400,14 +384,16 @@ int fo_move(FileJob *j, const char *src, const char *dst)
     if (fo_exists(dst))
         return FO_ERR_IO;
     if (rename(src, dst) == 0) {
-        inc_done(j);
+        __atomic_add_fetch(&j->files_done, 1, __ATOMIC_RELAXED);
         return FO_OK;
     }
+    /* another drive (or a driver that cannot rename folders): copy, then delete the source */
     int rc = fo_copy_tree(j, src, dst);
     if (rc != FO_OK)
         return rc;
-    if (j->errors)
+    if (j->errors) {                     /* something failed to copy: keep the source */
         return FO_ERR_IO;
+    }
     return fo_delete_tree(j, src);
 }
 
@@ -476,6 +462,7 @@ static int zip_sink(void *ctx, const uint8_t *data, uint32_t len)
     return 0;
 }
 
+/* Build dest/name with every component made legal when dest is on the hard disk. */
 static int build_target(char *out, size_t cap, const char *dest, const char *entry_name)
 {
     int fatx = fo_path_is_fatx(dest);
@@ -551,9 +538,7 @@ int fo_extract_zip(FileJob *j, const char *zip_path, const char *dest_dir)
     while ((n = zc_next(&a, &e)) > 0)
         total += e.uncomp_size;
     uint64_t tk = (total + 1023) >> 10;
-    pthread_mutex_lock(&j->lock);
     j->total_kb = tk > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)tk;
-    pthread_mutex_unlock(&j->lock);
     zc_rewind(&a);
 
     int result = FO_OK;
@@ -586,7 +571,7 @@ int fo_extract_zip(FileJob *j, const char *zip_path, const char *dest_dir)
                 continue;
             }
         }
-        if (fo_path_is_fatx(dest_dir) && fo_exists(target)) {
+        if (fo_path_is_fatx(dest_dir) && fo_exists(target)) {   /* two names squeezed into one: keep both */
             char dirpart[FO_PATH], namepart[FO_NAME], alt[FO_PATH];
             strcpy(dirpart, target);
             char *slash = strrchr(dirpart, '/');
@@ -621,7 +606,7 @@ int fo_extract_zip(FileJob *j, const char *zip_path, const char *dest_dir)
         int r = zc_extract(&a, &e, zip_sink, &sc);
         close(sc.fd);
         if (r == ZC_OK) {
-            inc_done(j);
+            __atomic_add_fetch(&j->files_done, 1, __ATOMIC_RELAXED);
         } else {
             unlink(target);
             if (cancelled(j)) {
@@ -630,8 +615,8 @@ int fo_extract_zip(FileJob *j, const char *zip_path, const char *dest_dir)
             }
             pthread_mutex_lock(&j->lock);
             snprintf(j->detail, sizeof j->detail, "%.60s: %s", fo_basename(e.name), zc_strerror(r));
-            j->errors++;
             pthread_mutex_unlock(&j->lock);
+            __atomic_add_fetch(&j->errors, 1, __ATOMIC_RELAXED);
         }
     }
     if (n < 0 && result == FO_OK) {
@@ -642,17 +627,126 @@ int fo_extract_zip(FileJob *j, const char *zip_path, const char *dest_dir)
     return result;
 }
 
-int fo_extract_archive(FileJob *j, const char *arc_path, const char *dest_dir)
+/* ------------------------------------------------------------ 7z */
+
+typedef struct {
+    FileJob *job;
+    int fd;
+    char dest[FO_PATH];
+    int out;
+    SzFile cur_info;
+    char target[FO_PATH];
+    uint64_t carry;
+} SzCtx;
+
+static int sz_begin(void *ctx, const SzFile *f)
 {
-    if (!j || !arc_path || !dest_dir)
-        return FO_ERR_PATH;
-    size_t len = strlen(arc_path);
-    if (len > 4 && !strcasecmp(arc_path + len - 4, ".zip"))
-        return fo_extract_zip(j, arc_path, dest_dir);
-    if (len > 3 && !strcasecmp(arc_path + len - 3, ".7z"))
-        return arc_codec_extract_7z(j, arc_path, dest_dir);
-    if (len > 4 && !strcasecmp(arc_path + len - 4, ".rar"))
-        return arc_codec_extract_rar(j, arc_path, dest_dir);
-    note_error(j, "unsupported archive", arc_path);
-    return FO_ERR_ARC;
+    SzCtx *x = (SzCtx *)ctx;
+    x->out = -1;
+    set_current(x->job, fo_basename(f->name));
+    if (!zc_safe_path(f->name)) {
+        note_error(x->job, "unsafe path skipped", f->name);
+        return 1;
+    }
+    if (build_target(x->target, sizeof x->target, x->dest, f->name) != FO_OK) {
+        note_error(x->job, "path too long", f->name);
+        return 1;
+    }
+    if (f->is_dir) {
+        fo_mkdirs(x->target);
+        return 1;
+    }
+    char parent[FO_PATH];
+    strcpy(parent, x->target);
+    char *cut = strrchr(parent, '/');
+    if (cut) {
+        *cut = 0;
+        fo_mkdirs(parent);
+    }
+    x->out = open(x->target, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (x->out < 0) {
+        note_error(x->job, "cannot create", x->target);
+        return 1;
+    }
+    return 0;
+}
+
+static int sz_write(void *ctx, const uint8_t *data, uint32_t len)
+{
+    SzCtx *x = (SzCtx *)ctx;
+    if (cancelled(x->job))
+        return -1;
+    uint32_t off = 0;
+    while (off < len) {
+        ssize_t w = write(x->out, data + off, len - off);
+        if (w <= 0)
+            return -1;
+        off += (uint32_t)w;
+    }
+    progress(x->job, len, &x->carry);
+    return 0;
+}
+
+static int sz_end(void *ctx, const SzFile *f, int status)
+{
+    SzCtx *x = (SzCtx *)ctx;
+    if (x->out >= 0) {
+        close(x->out);
+        x->out = -1;
+        if (status != SZ_OK)
+            unlink(x->target);
+    }
+    if (status == SZ_OK) {
+        __atomic_add_fetch(&x->job->files_done, 1, __ATOMIC_RELAXED);
+    } else if (status != SZ_ERR_CANCEL) {
+        pthread_mutex_lock(&x->job->lock);
+        snprintf(x->job->detail, sizeof x->job->detail, "%.60s: %s", fo_basename(f->name), sz_strerror(status));
+        pthread_mutex_unlock(&x->job->lock);
+        __atomic_add_fetch(&x->job->errors, 1, __ATOMIC_RELAXED);
+    }
+    return 0;
+}
+
+int fo_extract_7z(FileJob *j, const char *archive_path, const char *dest_dir)
+{
+    int fd = open(archive_path, O_RDONLY);
+    if (fd < 0) {
+        note_error(j, "cannot open", archive_path);
+        return FO_ERR_IO;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0) {
+        close(fd);
+        return FO_ERR_IO;
+    }
+    zc_source src = { zip_read, &fd, (uint64_t)st.st_size };
+    SzArchive a;
+    int rc = sz_open(&a, &src);
+    if (rc != SZ_OK) {
+        pthread_mutex_lock(&j->lock);
+        snprintf(j->detail, sizeof j->detail, "%s", sz_strerror(rc));
+        pthread_mutex_unlock(&j->lock);
+        close(fd);
+        return FO_ERR_ZIP;
+    }
+    if (fo_mkdirs(dest_dir) != FO_OK) {
+        note_error(j, "cannot create folder", dest_dir);
+        sz_close(&a);
+        close(fd);
+        return FO_ERR_IO;
+    }
+    j->total_kb = (uint32_t)((a.total_size + 1023) >> 10);
+    SzCtx x;
+    memset(&x, 0, sizeof x);
+    x.job = j;
+    x.fd = fd;
+    x.out = -1;
+    snprintf(x.dest, sizeof x.dest, "%s", dest_dir);
+    SzSink sink = { sz_begin, sz_write, sz_end };
+    int r = sz_extract(&a, &sink, &x, &j->cancel);
+    sz_close(&a);
+    close(fd);
+    if (r == SZ_ERR_CANCEL)
+        return FO_ERR_CANCEL;
+    return r == SZ_OK ? FO_OK : FO_ERR_ZIP;
 }
