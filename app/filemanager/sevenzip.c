@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "lzma.h"
+#include "crypto.h"
 
 enum {
     MAX_CODERS = 8,
@@ -443,6 +444,116 @@ static int parse_streams(Rd *r, Streams *s)
     return rc;
 }
 
+/* ------------------------------------------------------------ 7z encryption (06 F1 07 01) */
+
+typedef struct {
+    LzStage base;
+    LzStage *src;
+    AesDec aes;
+    uint8_t iv[16];
+    uint8_t pend[4096];
+    uint32_t pend_len, pend_pos;
+    int src_done;
+} AesStage;
+
+static int aes_read(LzStage *s, uint8_t *buf, uint32_t n, uint32_t *got)
+{
+    AesStage *a = (AesStage *)s;
+    *got = 0;
+    while (*got < n) {
+        if (a->pend_pos < a->pend_len) {
+            uint32_t k = a->pend_len - a->pend_pos;
+            if (k > n - *got) k = n - *got;
+            memcpy(buf + *got, a->pend + a->pend_pos, k);
+            a->pend_pos += k;
+            *got += k;
+            continue;
+        }
+        if (a->src_done)
+            return LZ_EOF;
+        uint32_t g = 0;
+        uint8_t tmp[4096];
+        int r = a->src->read(a->src, tmp, sizeof tmp, &g);
+        if (r < 0)
+            return r;
+        if (r == LZ_EOF)
+            a->src_done = 1;
+        g &= ~15u;                             /* whole blocks only */
+        if (g) {
+            aes_cbc_decrypt(&a->aes, a->iv, tmp, g / 16);
+            memcpy(a->pend, tmp, g);
+            a->pend_len = g;
+            a->pend_pos = 0;
+        }
+    }
+    return LZ_OK;
+}
+
+static void aes_destroy(LzStage *s)
+{
+    AesStage *a = (AesStage *)s;
+    if (a->src)
+        a->src->destroy(a->src);
+    free(a);
+}
+
+/* UTF-8 to UTF-16LE: 7-Zip hashes the password this way. */
+static int utf8_to_utf16le(const char *in, uint8_t *out, size_t cap)
+{
+    size_t o = 0;
+    const unsigned char *p = (const unsigned char *)in;
+    while (*p) {
+        uint32_t c;
+        if (*p < 0x80) { c = *p++; }
+        else if ((*p & 0xE0) == 0xC0 && p[1]) { c = ((*p & 0x1F) << 6) | (p[1] & 0x3F); p += 2; }
+        else if ((*p & 0xF0) == 0xE0 && p[1] && p[2]) { c = ((*p & 0x0F) << 12) | ((p[1] & 0x3F) << 6) | (p[2] & 0x3F); p += 3; }
+        else if ((*p & 0xF8) == 0xF0 && p[1] && p[2] && p[3]) {
+            c = ((*p & 0x07) << 18) | ((p[1] & 0x3F) << 12) | ((p[2] & 0x3F) << 6) | (p[3] & 0x3F); p += 4;
+        } else { p++; continue; }
+        if (c >= 0x10000) {
+            uint32_t v = c - 0x10000, hi = 0xD800 + (v >> 10), lo = 0xDC00 + (v & 0x3FF);
+            if (o + 4 > cap) break;
+            out[o++] = (uint8_t)hi; out[o++] = (uint8_t)(hi >> 8);
+            out[o++] = (uint8_t)lo; out[o++] = (uint8_t)(lo >> 8);
+        } else {
+            if (o + 2 > cap) break;
+            out[o++] = (uint8_t)c; out[o++] = (uint8_t)(c >> 8);
+        }
+    }
+    return (int)o;
+}
+
+/* 7z's key: SHA-256 over (salt, password UTF-16LE, 8-byte little-endian counter), 2^power times. */
+static int aes_key(const SzCoder *c, const char *password, uint8_t key[32], uint8_t iv[16])
+{
+    if (c->props_len < 2)
+        return SZ_ERR_FORMAT;
+    uint32_t power = c->props[0] & 0x3F;
+    if (power == 0x3F)
+        return SZ_ERR_UNSUPPORTED;
+    uint32_t salt_len = ((c->props[0] >> 7) & 1) + (c->props[1] >> 4);
+    uint32_t iv_len = ((c->props[0] >> 6) & 1) + (c->props[1] & 0x0F);
+    if (2u + salt_len + iv_len > c->props_len || iv_len > 16)
+        return SZ_ERR_FORMAT;
+    const uint8_t *salt = c->props + 2;
+    memset(iv, 0, 16);
+    memcpy(iv, c->props + 2 + salt_len, iv_len);
+    uint8_t pw[512];
+    int pwlen = utf8_to_utf16le(password, pw, sizeof pw);
+    Sha256 sh;
+    sha256_init(&sh);
+    uint64_t cycles = (uint64_t)1 << power;
+    for (uint64_t i = 0; i < cycles; i++) {
+        uint8_t counter[8];
+        for (int k = 0; k < 8; k++) counter[k] = (uint8_t)(i >> (8 * k));
+        sha256_update(&sh, salt, salt_len);
+        sha256_update(&sh, pw, (size_t)pwlen);
+        sha256_update(&sh, counter, 8);
+    }
+    sha256_final(&sh, key);
+    return SZ_OK;
+}
+
 /* ------------------------------------------------------------ decoding a folder */
 
 static void detail_method(SzArchive *a, const SzCoder *c)
@@ -492,6 +603,37 @@ static LzStage *build_stages(SzArchive *a, const SzFolder *f, int *err)
         const SzCoder *c = &f->coders[order[i]];
         uint64_t out_size = f->unpack[order[i]];
         LzStage *next = NULL;
+        if (i == (int)n - 1 && id_is(c, "\x06\xF1\x07\x01", 4)) {
+            /* encrypted: packed bytes go through AES, and the next coder reads the result */
+            if (!a->has_password) {
+                *err = SZ_ERR_ENCRYPTED;
+                snprintf(a->detail, sizeof a->detail, "the archive needs a password");
+                if (stage) stage->destroy(stage);
+                return NULL;
+            }
+            uint8_t key[32], iv[16];
+            int krc = aes_key(c, a->password, key, iv);
+            if (krc != SZ_OK) {
+                *err = krc;
+                if (stage) stage->destroy(stage);
+                return NULL;
+            }
+            AesStage *as = (AesStage *)calloc(1, sizeof *as);
+            LzStage *raw = lz_copy_stage(a->src.read, a->src.ctx, (uint64_t)SIGNATURE_HEADER + f->pack_offset, f->pack_size[0]);
+            if (!as || !raw) {
+                free(as);
+                if (raw) raw->destroy(raw);
+                *err = SZ_ERR_NOMEM;
+                return NULL;
+            }
+            aes256_init_decrypt(&as->aes, key);
+            memcpy(as->iv, iv, 16);
+            as->src = raw;
+            as->base.read = aes_read;
+            as->base.destroy = aes_destroy;
+            stage = &as->base;
+            continue;
+        }
         if (i == (int)n - 1) {
             const uint64_t at = (uint64_t)SIGNATURE_HEADER + f->pack_offset;
             if (id_is(c, "\x00", 1))
@@ -516,6 +658,13 @@ static LzStage *build_stages(SzArchive *a, const SzFolder *f, int *err)
                     snprintf(a->detail, sizeof a->detail, "the dictionary is too big for the console (limit %u MB)", MAX_DICT >> 20);
                 return NULL;
             }
+        } else if (id_is(c, "\x03\x01\x01", 3)) {
+            /* LZMA after another coder (encryption): reads that coder's output */
+            next = lz_lzma_stage_on(stage, f->unpack[order[i + 1]], c->props, c->props_len, out_size, MAX_DICT);
+            if (!next) { *err = lz_last_error() == LZ_ERR_NOMEM ? SZ_ERR_NOMEM : SZ_ERR_UNSUPPORTED; stage->destroy(stage); return NULL; }
+        } else if (id_is(c, "\x21", 1)) {
+            next = lz_lzma2_stage_on(stage, f->unpack[order[i + 1]], c->props, c->props_len, out_size, MAX_DICT);
+            if (!next) { *err = lz_last_error() == LZ_ERR_NOMEM ? SZ_ERR_NOMEM : SZ_ERR_UNSUPPORTED; stage->destroy(stage); return NULL; }
         } else if (id_is(c, "\x03\x03\x01\x03", 4) || id_is(c, "\x04", 1)) {
             next = lz_bcj_x86_stage(stage);
         } else if (id_is(c, "\x03", 1)) {
@@ -742,6 +891,11 @@ static int parse_header(SzArchive *a, const uint8_t *data, uint64_t size)
     return rc;
 }
 
+int sz_open(SzArchive *a, const zc_source *src)
+{
+    return sz_open_pw(a, src, NULL);
+}
+
 void sz_close(SzArchive *a)
 {
     free(a->files);
@@ -751,10 +905,14 @@ void sz_close(SzArchive *a)
     memset(a, 0, sizeof *a);
 }
 
-int sz_open(SzArchive *a, const zc_source *src)
+int sz_open_pw(SzArchive *a, const zc_source *src, const char *password)
 {
     memset(a, 0, sizeof *a);
     a->src = *src;
+    if (password) {
+        snprintf(a->password, sizeof a->password, "%s", password);
+        a->has_password = 1;
+    }
     uint8_t h[SIGNATURE_HEADER];
     if (src->size < SIGNATURE_HEADER || src->read(src->ctx, 0, h, SIGNATURE_HEADER) != 0)
         return SZ_ERR_FORMAT;

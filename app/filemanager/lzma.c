@@ -13,6 +13,7 @@ enum { IN_BUF = 16384 };
 typedef struct {
     lz_read_fn rd;
     void *ctx;
+    LzStage *src;           /* when set: read from this stage instead of the file (owned) */
     uint64_t next;          /* next file offset to read */
     uint64_t left;          /* packed bytes not yet fetched from the file */
     uint64_t taken;         /* packed bytes handed to the decoder so far */
@@ -39,7 +40,18 @@ static int in_refill(Input *in)
     if (in->left == 0)
         return 0;
     uint32_t n = in->left < IN_BUF ? (uint32_t)in->left : IN_BUF;
-    if (in->rd(in->ctx, in->next, in->buf, n) != 0) {
+    if (in->src) {
+        uint32_t got = 0;
+        while (got < n) {
+            uint32_t g = 0;
+            int r = in->src->read(in->src, in->buf + got, n - got, &g);
+            got += g;
+            if (r < 0 || (r == LZ_EOF && got < n)) {
+                in->err = r < 0 ? r : LZ_ERR_DATA;
+                return 0;
+            }
+        }
+    } else if (in->rd(in->ctx, in->next, in->buf, n) != 0) {
         in->err = LZ_ERR_IO;
         return 0;
     }
@@ -477,10 +489,27 @@ static void lzma_stage_destroy(LzStage *s)
     LzmaStage *z = (LzmaStage *)s;
     lzma_free(&z->d);
     in_close(&z->in);
+    if (z->in.src)
+        z->in.src->destroy(z->in.src);
     free(z);
 }
 
+static LzStage *lzma_make(lz_read_fn rd, void *ctx, LzStage *src, uint64_t offset, uint64_t packed_size, const uint8_t *props,
+    uint32_t props_len, uint64_t unpacked_size, uint32_t max_dict_bytes);
+
 LzStage *lz_lzma_stage(lz_read_fn rd, void *ctx, uint64_t offset, uint64_t packed_size, const uint8_t *props,
+    uint32_t props_len, uint64_t unpacked_size, uint32_t max_dict_bytes)
+{
+    return lzma_make(rd, ctx, NULL, offset, packed_size, props, props_len, unpacked_size, max_dict_bytes);
+}
+
+LzStage *lz_lzma_stage_on(LzStage *src, uint64_t packed_size, const uint8_t *props, uint32_t props_len,
+    uint64_t unpacked_size, uint32_t max_dict_bytes)
+{
+    return lzma_make(NULL, NULL, src, 0, packed_size, props, props_len, unpacked_size, max_dict_bytes);
+}
+
+static LzStage *lzma_make(lz_read_fn rd, void *ctx, LzStage *src, uint64_t offset, uint64_t packed_size, const uint8_t *props,
     uint32_t props_len, uint64_t unpacked_size, uint32_t max_dict_bytes)
 {
     g_last_error = LZ_ERR_UNSUPPORTED;
@@ -499,6 +528,7 @@ LzStage *lz_lzma_stage(lz_read_fn rd, void *ctx, uint64_t offset, uint64_t packe
     if (!z)
         return NULL;
     if (in_open(&z->in, rd, ctx, offset, packed_size) != 0) { free(z); return NULL; }
+    z->in.src = src;
     z->d.in = &z->in;
     z->d.dict = (uint8_t *)malloc(dict);
     z->d.dsize = dict;
@@ -678,10 +708,27 @@ static void lzma2_destroy(LzStage *s)
     Lzma2Stage *z = (Lzma2Stage *)s;
     lzma_free(&z->d);
     in_close(&z->in);
+    if (z->in.src)
+        z->in.src->destroy(z->in.src);
     free(z);
 }
 
+static LzStage *lzma2_make(lz_read_fn rd, void *ctx, LzStage *src, uint64_t offset, uint64_t packed_size, const uint8_t *props,
+    uint32_t props_len, uint64_t unpacked_size, uint32_t max_dict_bytes);
+
 LzStage *lz_lzma2_stage(lz_read_fn rd, void *ctx, uint64_t offset, uint64_t packed_size, const uint8_t *props,
+    uint32_t props_len, uint64_t unpacked_size, uint32_t max_dict_bytes)
+{
+    return lzma2_make(rd, ctx, NULL, offset, packed_size, props, props_len, unpacked_size, max_dict_bytes);
+}
+
+LzStage *lz_lzma2_stage_on(LzStage *src, uint64_t packed_size, const uint8_t *props, uint32_t props_len,
+    uint64_t unpacked_size, uint32_t max_dict_bytes)
+{
+    return lzma2_make(NULL, NULL, src, 0, packed_size, props, props_len, unpacked_size, max_dict_bytes);
+}
+
+static LzStage *lzma2_make(lz_read_fn rd, void *ctx, LzStage *src, uint64_t offset, uint64_t packed_size, const uint8_t *props,
     uint32_t props_len, uint64_t unpacked_size, uint32_t max_dict_bytes)
 {
     g_last_error = LZ_ERR_UNSUPPORTED;
@@ -699,6 +746,7 @@ LzStage *lz_lzma2_stage(lz_read_fn rd, void *ctx, uint64_t offset, uint64_t pack
     if (!z)
         return NULL;
     if (in_open(&z->in, rd, ctx, offset, packed_size) != 0) { free(z); return NULL; }
+    z->in.src = src;
     z->d.in = &z->in;
     z->d.dsize = (uint32_t)dict;
     z->d.dict = (uint8_t *)malloc((size_t)dict);

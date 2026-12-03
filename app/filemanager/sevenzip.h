@@ -39,6 +39,8 @@ typedef struct SzFolder SzFolder;
 
 typedef struct {
     zc_source src;
+    char password[256];          /* UTF-8, as typed */
+    int has_password;
     uint32_t file_count;
     SzFile *files;
     char *name_pool;
@@ -59,6 +61,10 @@ typedef struct {
 } SzSink;
 
 int sz_open(SzArchive *a, const zc_source *src);
+/* password: UTF-8, NULL for none (needed for encrypted contents or an encrypted header) */
+int sz_open_pw(SzArchive *a, const zc_source *src, const char *password);
+/* password: UTF-8, NULL for none (needed for encrypted contents or an encrypted header) */
+int sz_open_pw(SzArchive *a, const zc_source *src, const char *password);
 void sz_close(SzArchive *a);
 /* Runs through every file in order; *cancel (if given) set to non-zero stops it. Returns SZ_OK even when single
  * files failed (end() told the caller), or the error that stopped everything. */

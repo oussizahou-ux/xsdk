@@ -56,6 +56,7 @@ enum { LANG_EN, LANG_ES, LANG_TN, LANG_COUNT };
     X(S_MOVE,       "Move (cut)",                       "Mover (cortar)",                       "Na9el (couper)") \
     X(S_PASTE,      "Paste here",                       "Pegar aquí",                           "7ot hné") \
     X(S_DELETE,     "Delete",                           "Eliminar",                             "Fassa5") \
+    X(S_MAKEZIP,    "Create ZIP here",                  "Crear ZIP aquí",                       "Zipa hné") \
     X(S_UNZIP,      "Extract archive here",             "Extraer archivo aquí",                 "Fok el archive hné") \
     X(S_NEWDIR,     "New folder",                       "Nueva carpeta",                        "Dossier jdid") \
     X(S_MARKALL,    "Mark all",                         "Marcar todo",                          "3alem el koll") \
@@ -516,7 +517,7 @@ static int collect_selection(const Browser *b, char out[][FO_PATH], int max)
 
 /* ------------------------------------------------------------ background job */
 
-typedef enum { JOB_COPY, JOB_MOVE, JOB_DELETE, JOB_UNZIP } JobKind;
+typedef enum { JOB_COPY, JOB_MOVE, JOB_DELETE, JOB_UNZIP, JOB_ZIP } JobKind;
 
 static struct {
     FileJob fj;
@@ -540,12 +541,19 @@ static void *job_main(void *arg)
 
     /* total work, for the progress bar */
     uint64_t total = 0;
-    if (g_job.kind == JOB_COPY || g_job.kind == JOB_MOVE)
+    if (g_job.kind == JOB_COPY || g_job.kind == JOB_MOVE || g_job.kind == JOB_ZIP)
         for (int i = 0; i < g_job.count; i++)
             total += fo_tree_size(g_job.items[i]);
     if (total) {
         uint64_t kb = (total + 1023) >> 10;
         j->total_kb = kb > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)kb;
+    }
+
+    if (g_job.kind == JOB_ZIP) {                 /* one archive from all the items */
+        rc = fo_create_zip(j, g_job.items, g_job.count, g_job.dest);
+        g_job.result = rc;
+        __atomic_store_n(&g_job.finished, 1, __ATOMIC_RELEASE);
+        return NULL;
     }
 
     for (int i = 0; i < g_job.count && rc != FO_ERR_CANCEL; i++) {
@@ -573,6 +581,8 @@ static void *job_main(void *arg)
         case JOB_DELETE:
             rc = fo_delete_tree(j, src);
             break;
+        case JOB_ZIP:
+            break;
         case JOB_UNZIP: {
             char base[FO_NAME];
             snprintf(base, sizeof base, "%s", name);
@@ -589,7 +599,7 @@ static void *job_main(void *arg)
             snprintf(g_job.made, sizeof g_job.made, "%s", dst);
             const size_t sl = strlen(src);
             if (sl > 3 && !strcasecmp(src + sl - 3, ".7z"))
-                rc = fo_extract_7z(j, src, dst);
+                rc = fo_extract_7z_pw(j, src, dst, g_job.password[0] ? g_job.password : NULL);
             else
                 rc = fo_extract_zip_pw(j, src, dst, g_job.password[0] ? g_job.password : NULL);
             break;
@@ -680,11 +690,11 @@ static Pad read_pad(void)
 typedef enum { MODE_BROWSE, MODE_MENU, MODE_CONFIRM, MODE_BUSY, MODE_PASSWORD } Mode;
 
 typedef enum {
-    M_COPY, M_MOVE, M_PASTE, M_DELETE, M_UNZIP, M_NEWDIR, M_MARKALL, M_UNMARK, M_LANG, M_SOUND, M_EXIT, M_CLOSE, M_COUNT
+    M_COPY, M_MOVE, M_PASTE, M_DELETE, M_UNZIP, M_MAKEZIP, M_NEWDIR, M_MARKALL, M_UNMARK, M_LANG, M_SOUND, M_EXIT, M_CLOSE, M_COUNT
 } MenuItem;
 
 static const int g_menu_text[M_COUNT] = {
-    S_COPY, S_MOVE, S_PASTE, S_DELETE, S_UNZIP, S_NEWDIR, S_MARKALL, S_UNMARK, S_LANG, S_SOUND_ON, S_EXIT, S_CLOSE
+    S_COPY, S_MOVE, S_PASTE, S_DELETE, S_UNZIP, S_MAKEZIP, S_NEWDIR, S_MARKALL, S_UNMARK, S_LANG, S_SOUND_ON, S_EXIT, S_CLOSE
 };
 
 static Mode g_mode = MODE_BROWSE;
@@ -775,6 +785,37 @@ static void menu_run(MenuItem m)
             sfx(SFX_ERROR);
         } else {
             start_job_or_error(JOB_UNZIP, sel, zips, g_b.path);
+        }
+        break;
+    }
+    case M_MAKEZIP: {
+        char sel[MAX_CLIP][FO_PATH];
+        int n = collect_selection(&g_b, sel, MAX_CLIP);
+        if (g_b.path[0] == 0) {
+            set_status(COL_ERR, "%s", T(S_ROOT_NO));
+            sfx(SFX_ERROR);
+        } else if (!n) {
+            set_status(COL_ERR, "%s", T(S_NOTHING));
+            sfx(SFX_ERROR);
+        } else {
+            /* named after the one item, or after the folder when several are chosen */
+            char base[FO_NAME];
+            const char *from = n == 1 ? sel[0] : g_b.path;
+            snprintf(base, sizeof base, "%s", fo_basename(from));
+            size_t bl = strlen(base);
+            while (bl && (base[bl - 1] == '/' || base[bl - 1] == '\\'))
+                base[--bl] = 0;
+            if (!base[0])
+                snprintf(base, sizeof base, "archive");
+            char zip[FO_PATH];
+            for (int k = 0; k < 1000; k++) {
+                char cand[FO_NAME];
+                if (k == 0) snprintf(cand, sizeof cand, "%s.zip", base);
+                else snprintf(cand, sizeof cand, "%s (%d).zip", base, k);
+                if (fo_join(zip, sizeof zip, g_b.path, cand) == FO_OK && !fo_exists(zip))
+                    break;
+            }
+            start_job_or_error(JOB_ZIP, sel, n, zip);
         }
         break;
     }
@@ -1168,9 +1209,9 @@ enum { MROW_H = 34, MLIST_Y = 140, MLIST_X = 60, MLIST_W = 1160, MPILL_R = 15 };
 static const uint32_t C_PILL = 0x4D0A84FF, C_PILL_EDGE = 0xFF78E1FF, C_PILL_GLOW = 0x703CC8FF;
 static const uint32_t C_GLASS = 0xD81B2233, C_GLASS_TINT = 0x14FFFFFF, C_GLASS_EDGE = 0x66FFFFFF, C_SHADOW = 0x78000000;
 
-static const int g_menu_icon[M_COUNT] = { ICON_COPY, ICON_MOVE, ICON_PASTE, ICON_TRASH, ICON_ZIP, ICON_NEWFOLDER,
+static const int g_menu_icon[M_COUNT] = { ICON_COPY, ICON_MOVE, ICON_PASTE, ICON_TRASH, ICON_ZIP, ICON_ZIP, ICON_NEWFOLDER,
     ICON_ALL, ICON_CLEAR, ICON_GLOBE, ICON_SOUND, ICON_EXIT, ICON_CLOSE };
-static const uint32_t g_menu_icon_color[M_COUNT] = { 0xFF5AAAFF, 0xFF5AAAFF, 0xFFFFD60A, 0xFFFF6961, 0xFF30D158,
+static const uint32_t g_menu_icon_color[M_COUNT] = { 0xFF5AAAFF, 0xFF5AAAFF, 0xFFFFD60A, 0xFFFF6961, 0xFF30D158, 0xFF30D158,
     0xFF64D2FF, 0xFF30D158, 0xFFFF9F0A, 0xFF5AAAFF, 0xFFBF5AF2, 0xFFFF6961, 0xFF8E96A3 };
 
 static void selection_pill(float x, float y, float w, float h, float r)

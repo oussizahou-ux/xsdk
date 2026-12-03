@@ -37,6 +37,9 @@ LzStage *lz_lzma_stage(lz_read_fn rd, void *ctx, uint64_t offset, uint64_t packe
 /* LZMA2: props is the one dictionary-size byte. */
 LzStage *lz_lzma2_stage(lz_read_fn rd, void *ctx, uint64_t offset, uint64_t packed_size, const uint8_t *props,
     uint32_t props_len, uint64_t unpacked_size, uint32_t max_dict_bytes);
+/* The same decoders, reading their packed bytes from another stage (which they then own). */
+LzStage *lz_lzma_stage_on(LzStage *src, uint64_t packed_size, const uint8_t *props, uint32_t props_len, uint64_t unpacked_size, uint32_t max_dict_bytes);
+LzStage *lz_lzma2_stage_on(LzStage *src, uint64_t packed_size, const uint8_t *props, uint32_t props_len, uint64_t unpacked_size, uint32_t max_dict_bytes);
 /* Filters that read from another stage. They take ownership of `src`. */
 LzStage *lz_bcj_x86_stage(LzStage *src);
 LzStage *lz_delta_stage(LzStage *src, uint32_t distance);

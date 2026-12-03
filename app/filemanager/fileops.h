@@ -64,6 +64,7 @@ int fo_delete_tree(FileJob *j, const char *path);
 int fo_move(FileJob *j, const char *src, const char *dst);       /* rename, else copy + delete */
 int fo_extract_zip(FileJob *j, const char *zip_path, const char *dest_dir);
 int fo_extract_7z(FileJob *j, const char *archive_path, const char *dest_dir);
+int fo_extract_7z_pw(FileJob *j, const char *archive_path, const char *dest_dir, const char *password);
 /* Extracts a ZIP, with the password for protected files (NULL if none). */
 int fo_extract_zip_pw(FileJob *j, const char *zip_path, const char *dest_dir, const char *password);
 /* Writes dest_zip with each path in items added under its own name (folders recursively). */

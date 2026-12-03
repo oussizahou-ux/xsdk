@@ -642,6 +642,7 @@ int fo_extract_zip_pw(FileJob *j, const char *zip_path, const char *dest_dir, co
 typedef struct {
     FileJob *job;
     int fd;
+    int wrong_hint;             /* a password was given: a data error means it was wrong */
     char dest[FO_PATH];
     int out;
     SzFile cur_info;
@@ -708,7 +709,12 @@ static int sz_end(void *ctx, const SzFile *f, int status)
     }
     if (status == SZ_OK) {
         __atomic_add_fetch(&x->job->files_done, 1, __ATOMIC_RELAXED);
-    } else if (status != SZ_ERR_CANCEL) {
+    } else if (status == SZ_ERR_ENCRYPTED) {
+        x->job->needs_password = 1;
+    } else if (x->wrong_hint && (status == SZ_ERR_DATA || status == SZ_ERR_CRC)) {
+        x->job->needs_password = 2;
+    }
+    if (status != SZ_OK && status != SZ_ERR_CANCEL) {
         pthread_mutex_lock(&x->job->lock);
         snprintf(x->job->detail, sizeof x->job->detail, "%.60s: %s", fo_basename(f->name), sz_strerror(status));
         pthread_mutex_unlock(&x->job->lock);
@@ -718,6 +724,11 @@ static int sz_end(void *ctx, const SzFile *f, int status)
 }
 
 int fo_extract_7z(FileJob *j, const char *archive_path, const char *dest_dir)
+{
+    return fo_extract_7z_pw(j, archive_path, dest_dir, NULL);
+}
+
+int fo_extract_7z_pw(FileJob *j, const char *archive_path, const char *dest_dir, const char *password)
 {
     int fd = open(archive_path, O_RDONLY);
     if (fd < 0) {
@@ -731,8 +742,12 @@ int fo_extract_7z(FileJob *j, const char *archive_path, const char *dest_dir)
     }
     zc_source src = { zip_read, &fd, (uint64_t)st.st_size };
     SzArchive a;
-    int rc = sz_open(&a, &src);
+    int rc = sz_open_pw(&a, &src, password && password[0] ? password : NULL);
     if (rc != SZ_OK) {
+        if (rc == SZ_ERR_ENCRYPTED)
+            j->needs_password = 1;
+        else if (rc == SZ_ERR_DATA || rc == SZ_ERR_CRC)
+            j->needs_password = password ? 2 : 0;
         pthread_mutex_lock(&j->lock);
         snprintf(j->detail, sizeof j->detail, "%s", sz_strerror(rc));
         pthread_mutex_unlock(&j->lock);
@@ -749,6 +764,7 @@ int fo_extract_7z(FileJob *j, const char *archive_path, const char *dest_dir)
     SzCtx x;
     memset(&x, 0, sizeof x);
     x.job = j;
+    x.wrong_hint = password && password[0];
     x.fd = fd;
     x.out = -1;
     snprintf(x.dest, sizeof x.dest, "%s", dest_dir);
