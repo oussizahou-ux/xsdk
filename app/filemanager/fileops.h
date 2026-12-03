@@ -63,6 +63,10 @@ int fo_delete_tree(FileJob *j, const char *path);
 int fo_move(FileJob *j, const char *src, const char *dst);       /* rename, else copy + delete */
 int fo_extract_zip(FileJob *j, const char *zip_path, const char *dest_dir);
 int fo_extract_7z(FileJob *j, const char *archive_path, const char *dest_dir);
+/* Extracts a ZIP, with the password for protected files (NULL if none). */
+int fo_extract_zip_pw(FileJob *j, const char *zip_path, const char *dest_dir, const char *password);
+/* Writes dest_zip with each path in items added under its own name (folders recursively). */
+int fo_create_zip(FileJob *j, char (*items)[FO_PATH], int count, const char *dest_zip);
 
 /* Make one path component legal on the console's hard disk (FATX): allowed characters, 42 chars. */
 void fo_fatx_component(char *name);

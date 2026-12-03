@@ -20,7 +20,9 @@ enum {
     ZC_ERR_DATA = -5,
     ZC_ERR_SINK = -6,
     ZC_ERR_NOMEM = -7,
-    ZC_ERR_PATH = -8
+    ZC_ERR_PATH = -8,
+    ZC_ERR_PASSWORD = -9,     /* the file is protected and no password was given */
+    ZC_ERR_BADPASS = -10      /* the password is wrong */
 };
 
 /* Read len bytes at absolute offset; return 0 on success. */
@@ -38,6 +40,7 @@ typedef struct {
     uint32_t comp_size;
     uint32_t uncomp_size;
     uint32_t local_offset;
+    uint16_t mod_time;
     int is_dir;
 } zc_entry;
 
@@ -59,6 +62,8 @@ void zc_rewind(zc_archive *a);
 int zc_next(zc_archive *a, zc_entry *e);
 /* Decompress one entry into the sink; verifies size and CRC-32. */
 int zc_extract(zc_archive *a, const zc_entry *e, zc_sink sink, void *sink_ctx);
+/* Same, for a protected entry (ZipCrypto); password is a NUL-terminated string, NULL for none. */
+int zc_extract_pw(zc_archive *a, const zc_entry *e, zc_sink sink, void *sink_ctx, const char *password);
 /* 1 if the entry name is a safe relative path (no "..", no leading slash, no drive). */
 int zc_safe_path(const char *name);
 const char *zc_strerror(int code);

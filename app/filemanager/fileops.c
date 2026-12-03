@@ -1,6 +1,7 @@
 #include "fileops.h"
 #include "zipcore.h"
 #include "sevenzip.h"
+#include "zipwrite.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -506,6 +507,11 @@ static int build_target(char *out, size_t cap, const char *dest, const char *ent
 
 int fo_extract_zip(FileJob *j, const char *zip_path, const char *dest_dir)
 {
+    return fo_extract_zip_pw(j, zip_path, dest_dir, NULL);
+}
+
+int fo_extract_zip_pw(FileJob *j, const char *zip_path, const char *dest_dir, const char *password)
+{
     int fd = open(zip_path, O_RDONLY);
     if (fd < 0) {
         note_error(j, "cannot open", zip_path);
@@ -603,7 +609,7 @@ int fo_extract_zip(FileJob *j, const char *zip_path, const char *dest_dir)
             note_error(j, "cannot create", target);
             continue;
         }
-        int r = zc_extract(&a, &e, zip_sink, &sc);
+        int r = zc_extract_pw(&a, &e, zip_sink, &sc, password);
         close(sc.fd);
         if (r == ZC_OK) {
             __atomic_add_fetch(&j->files_done, 1, __ATOMIC_RELAXED);
@@ -749,4 +755,92 @@ int fo_extract_7z(FileJob *j, const char *archive_path, const char *dest_dir)
     if (r == SZ_ERR_CANCEL)
         return FO_ERR_CANCEL;
     return r == SZ_OK ? FO_OK : FO_ERR_ZIP;
+}
+
+/* ------------------------------------------------------------ create ZIP */
+
+typedef struct {
+    FileJob *job;
+    ZipWriter *zw;
+    FILE *file;
+} ZipOut;
+
+static int zout_write(void *ctx, const uint8_t *d, uint32_t n)
+{
+    ZipOut *o = (ZipOut *)ctx;
+    if (cancelled(o->job)) return -1;
+    return fwrite(d, 1, n, o->file) == n ? 0 : -1;
+}
+
+static int zip_add_tree(ZipOut *o, const char *path, const char *arc_name)
+{
+    if (cancelled(o->job))
+        return FO_ERR_CANCEL;
+    set_current(o->job, fo_basename(path));
+    if (fo_is_dir(path)) {
+        char dname[FO_PATH];
+        snprintf(dname, sizeof dname, "%s/", arc_name);
+        zw_add_dir(o->zw, arc_name);
+        FoEntry *list;
+        int n;
+        if (fo_list(path, &list, &n) != FO_OK)
+            return FO_ERR_IO;
+        int rc = FO_OK;
+        for (int i = 0; i < n && rc == FO_OK; i++) {
+            char child[FO_PATH], carc[FO_PATH];
+            if (fo_join(child, sizeof child, path, list[i].name) != FO_OK ||
+                fo_join(carc, sizeof carc, arc_name, list[i].name) != FO_OK)
+                continue;
+            rc = zip_add_tree(o, child, carc);
+        }
+        fo_list_free(list);
+        return rc;
+    }
+    FILE *in = fopen(path, "rb");
+    if (!in) {
+        note_error(o->job, "cannot read", path);
+        return FO_OK;                       /* skip it, keep going */
+    }
+    zw_add_file_start(o->zw, arc_name);
+    uint8_t *buf = (uint8_t *)malloc(COPY_BUF);
+    if (!buf) { fclose(in); return FO_ERR_NOMEM; }
+    size_t k;
+    uint64_t carry = 0;
+    while ((k = fread(buf, 1, COPY_BUF, in)) > 0) {
+        if (cancelled(o->job)) break;
+        zw_add_data(o->zw, buf, (uint32_t)k);
+        progress(o->job, k, &carry);
+    }
+    free(buf);
+    fclose(in);
+    zw_add_file_end(o->zw);
+    __atomic_add_fetch(&o->job->files_done, 1, __ATOMIC_RELAXED);
+    return cancelled(o->job) ? FO_ERR_CANCEL : FO_OK;
+}
+
+int fo_create_zip(FileJob *j, char (*items)[FO_PATH], int count, const char *dest_zip)
+{
+    if (fo_exists(dest_zip))
+        return FO_ERR_IO;
+    FILE *out = fopen(dest_zip, "wb");
+    if (!out) {
+        note_error(j, "cannot create", dest_zip);
+        return FO_ERR_IO;
+    }
+    ZipWriter zw;
+    ZipOut o = { j, &zw, out };
+    zw_begin(&zw, zout_write, &o);
+    int rc = FO_OK;
+    for (int i = 0; i < count && rc == FO_OK; i++) {
+        const char *base = fo_basename(items[i]);
+        rc = zip_add_tree(&o, items[i], base);
+        if (rc == FO_ERR_CANCEL)
+            break;
+    }
+    zw_finish(&zw);
+    zw_free(&zw);
+    fclose(out);
+    if (rc != FO_OK)
+        unlink(dest_zip);
+    return rc;
 }

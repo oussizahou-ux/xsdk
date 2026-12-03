@@ -65,6 +65,8 @@ const char *zc_strerror(int code)
     case ZC_ERR_SINK: return "write error";
     case ZC_ERR_NOMEM: return "out of memory";
     case ZC_ERR_PATH: return "unsafe path in archive";
+    case ZC_ERR_PASSWORD: return "this file is protected: enter its password";
+    case ZC_ERR_BADPASS: return "wrong password";
     }
     return "unknown error";
 }
@@ -162,6 +164,7 @@ int zc_next(zc_archive *a, zc_entry *e)
     e->comp_size = rd32(h + 20);
     e->uncomp_size = rd32(h + 24);
     e->local_offset = rd32(h + 42);
+    e->mod_time = (uint16_t)rd16(h + 12);
     e->is_dir = e->name[nlen - 1] == '/' || e->name[nlen - 1] == '\\';
 
     a->cur_off += 46u + nlen + xlen + clen;
@@ -200,6 +203,12 @@ typedef struct {
 } huff;
 
 typedef struct {
+    uint32_t k0, k1, k2;     /* ZipCrypto keys */
+    int crypt;
+} Keys;
+
+typedef struct {
+    Keys keys;
     const zc_archive *a;
     uint64_t in_off;
     uint32_t in_remaining;
@@ -217,6 +226,35 @@ typedef struct {
     int err;
 } istate;
 
+static uint32_t crc_byte(uint32_t crc, uint8_t b) { return crc_table[(crc ^ b) & 0xFF] ^ (crc >> 8); }
+
+static void keys_update(Keys *k, uint8_t c)
+{
+    k->k0 = crc_byte(k->k0, c);
+    k->k1 = (k->k1 + (k->k0 & 0xFF)) * 134775813u + 1u;
+    k->k2 = crc_byte(k->k2, (uint8_t)(k->k1 >> 24));
+}
+
+static void keys_init(Keys *k, const char *pw)
+{
+    crc_init();
+    k->k0 = 0x12345678u;
+    k->k1 = 0x23456789u;
+    k->k2 = 0x34567890u;
+    for (; *pw; pw++)
+        keys_update(k, (uint8_t)*pw);
+}
+
+static void keys_decrypt(Keys *k, uint8_t *p, uint32_t n)
+{
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t t = (k->k2 & 0xFFFF) | 2u;
+        uint8_t plain = (uint8_t)(p[i] ^ (((t * (t ^ 1u)) >> 8) & 0xFF));
+        keys_update(k, plain);
+        p[i] = plain;
+    }
+}
+
 static int refill(istate *s)
 {
     if (s->in_remaining == 0)
@@ -227,6 +265,8 @@ static int refill(istate *s)
         s->err = rc;
         return 0;
     }
+    if (s->keys.crypt)
+        keys_decrypt(&s->keys, s->in_buf, n);
     s->in_off += n;
     s->in_remaining -= n;
     s->in_pos = 0;
@@ -491,15 +531,23 @@ static int inflate_entry(istate *s)
 
 int zc_extract(zc_archive *a, const zc_entry *e, zc_sink sink, void *sink_ctx)
 {
+    return zc_extract_pw(a, e, sink, sink_ctx, NULL);
+}
+
+int zc_extract_pw(zc_archive *a, const zc_entry *e, zc_sink sink, void *sink_ctx, const char *password)
+{
     crc_init();
     if (e->is_dir)
         return ZC_OK;
-    if (e->flags & 0x41u)
-        return ZC_ERR_UNSUPPORTED;      /* encrypted */
+    if (e->flags & 0x40u)
+        return ZC_ERR_UNSUPPORTED;      /* strong encryption: not supported */
+    const int protected_file = (e->flags & 1u) != 0;
     if (e->method != 0 && e->method != 8)
         return ZC_ERR_UNSUPPORTED;
     if (e->comp_size == 0xFFFFFFFFu || e->uncomp_size == 0xFFFFFFFFu || e->local_offset == 0xFFFFFFFFu)
         return ZC_ERR_UNSUPPORTED;      /* zip64 */
+    if (protected_file && !password)
+        return ZC_ERR_PASSWORD;
 
     uint8_t lh[30];
     int rc = src_read(&a->src, e->local_offset, lh, 30);
@@ -508,14 +556,33 @@ int zc_extract(zc_archive *a, const zc_entry *e, zc_sink sink, void *sink_ctx)
     if (rd32(lh) != 0x04034b50u)
         return ZC_ERR_FORMAT;
     uint64_t data_off = (uint64_t)e->local_offset + 30u + rd16(lh + 26) + rd16(lh + 28);
-    if (data_off + e->comp_size > a->src.size)
+    uint32_t comp = e->comp_size;
+    if (data_off + comp > a->src.size)
         return ZC_ERR_FORMAT;
+
+    Keys keys;
+    memset(&keys, 0, sizeof keys);
+    if (protected_file) {
+        /* the 12-byte encryption header: its last byte says the password is right */
+        uint8_t eh[12];
+        if (comp < 12 || src_read(&a->src, data_off, eh, 12) != ZC_OK)
+            return ZC_ERR_FORMAT;
+        keys_init(&keys, password);
+        keys.crypt = 1;
+        keys_decrypt(&keys, eh, 12);
+        uint8_t check = (e->flags & 8u) ? (uint8_t)(e->mod_time >> 8) : (uint8_t)(e->crc32 >> 24);
+        if (eh[11] != check)
+            return ZC_ERR_BADPASS;
+        data_off += 12;
+        comp -= 12;
+    }
 
     istate s;
     memset(&s, 0, sizeof s);
+    s.keys = keys;
     s.a = a;
     s.in_off = data_off;
-    s.in_remaining = e->comp_size;
+    s.in_remaining = comp;
     s.limit = e->uncomp_size;
     s.sink = sink;
     s.sink_ctx = sink_ctx;
@@ -528,16 +595,18 @@ int zc_extract(zc_archive *a, const zc_entry *e, zc_sink sink, void *sink_ctx)
     }
 
     if (e->method == 0) {
-        if (e->comp_size != e->uncomp_size) {
+        if (comp != e->uncomp_size) {
             rc = ZC_ERR_FORMAT;
         } else {
             rc = ZC_OK;
-            uint32_t left = e->comp_size;
+            uint32_t left = comp;
             while (left && rc == ZC_OK) {
                 uint32_t n = left < INBUF ? left : INBUF;
                 rc = src_read(&a->src, s.in_off, s.in_buf, n);
                 if (rc != ZC_OK)
                     break;
+                if (s.keys.crypt)
+                    keys_decrypt(&s.keys, s.in_buf, n);
                 s.crc = crc_update(s.crc, s.in_buf, n);
                 if (sink(sink_ctx, s.in_buf, n) != 0)
                     rc = ZC_ERR_SINK;
