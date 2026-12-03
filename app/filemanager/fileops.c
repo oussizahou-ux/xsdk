@@ -610,6 +610,10 @@ int fo_extract_zip_pw(FileJob *j, const char *zip_path, const char *dest_dir, co
             continue;
         }
         int r = zc_extract_pw(&a, &e, zip_sink, &sc, password);
+        if (r == ZC_ERR_PASSWORD)
+            j->needs_password = 1;
+        else if (r == ZC_ERR_BADPASS)
+            j->needs_password = 2;
         close(sc.fd);
         if (r == ZC_OK) {
             __atomic_add_fetch(&j->files_done, 1, __ATOMIC_RELAXED);

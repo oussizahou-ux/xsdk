@@ -32,6 +32,7 @@ typedef struct {
     uint32_t errors;            /* files that failed but the job went on */
     char current[FO_NAME];      /* file being handled (guarded by lock) */
     char detail[128];           /* last error text */
+    int needs_password;         /* 1: a protected file and no password; 2: the password was wrong */
     pthread_mutex_t lock;
 } FileJob;
 

@@ -524,6 +524,8 @@ static struct {
     char (*items)[FO_PATH];
     int count;
     char dest[FO_PATH];
+    char password[64];
+    char made[FO_PATH];         /* the folder this job created (so a failed try can remove exactly it) */
     int result;
     volatile int finished;
     pthread_t thread;
@@ -584,11 +586,12 @@ static void *job_main(void *arg)
                 rc = FO_ERR_PATH;
                 break;
             }
+            snprintf(g_job.made, sizeof g_job.made, "%s", dst);
             const size_t sl = strlen(src);
             if (sl > 3 && !strcasecmp(src + sl - 3, ".7z"))
                 rc = fo_extract_7z(j, src, dst);
             else
-                rc = fo_extract_zip(j, src, dst);
+                rc = fo_extract_zip_pw(j, src, dst, g_job.password[0] ? g_job.password : NULL);
             break;
         }
         }
@@ -602,9 +605,14 @@ static void *job_main(void *arg)
     return NULL;
 }
 
+static char g_next_pw[64];
+static char g_job_archive[FO_PATH];      /* the archive of the current unzip job, kept after its items are freed */
+
 static bool job_start(JobKind kind, char (*items)[FO_PATH], int count, const char *dest)
 {
     memset(&g_job, 0, sizeof g_job);
+    snprintf(g_job.password, sizeof g_job.password, "%s", g_next_pw);
+    g_next_pw[0] = 0;
     fo_job_init(&g_job.fj);
     g_job.kind = kind;
     g_job.items = (char (*)[FO_PATH])malloc((size_t)count * FO_PATH);
@@ -612,6 +620,7 @@ static bool job_start(JobKind kind, char (*items)[FO_PATH], int count, const cha
         return false;
     memcpy(g_job.items, items, (size_t)count * FO_PATH);
     g_job.count = count;
+    snprintf(g_job_archive, sizeof g_job_archive, "%s", count > 0 ? items[0] : "");
     snprintf(g_job.dest, sizeof g_job.dest, "%s", dest);
     pthread_attr_t attr;
     pthread_attr_init(&attr);
@@ -668,7 +677,7 @@ static Pad read_pad(void)
 
 /* ------------------------------------------------------------ modes */
 
-typedef enum { MODE_BROWSE, MODE_MENU, MODE_CONFIRM, MODE_BUSY } Mode;
+typedef enum { MODE_BROWSE, MODE_MENU, MODE_CONFIRM, MODE_BUSY, MODE_PASSWORD } Mode;
 
 typedef enum {
     M_COPY, M_MOVE, M_PASTE, M_DELETE, M_UNZIP, M_NEWDIR, M_MARKALL, M_UNMARK, M_LANG, M_SOUND, M_EXIT, M_CLOSE, M_COUNT
@@ -831,6 +840,112 @@ static void clamp_cursor(Browser *b)
         b->top = b->cursor - g_list_rows + 1;
 }
 
+/* ------------------------------------------------------------ password keyboard */
+
+static const char *const KB_ROWS[4] = { "1234567890", "abcdefghij", "klmnopqrst", "uvwxyz_-.@" };
+#define KB_COLS 10
+static int g_kb_row, g_kb_col;
+static char g_pw[64];
+static char g_pw_archive[FO_PATH];        /* the protected archive */
+static char g_pw_dest[FO_PATH];           /* where it goes */
+static char g_pw_hint[128];               /* why we ask: "protected" or "wrong password" */
+
+#ifndef UI_CLASSIC
+static void glass_panel(float x, float y, float w, float h, float r);
+#endif
+
+static void kb_open(const char *archive, const char *dest, int wrong)
+{
+    snprintf(g_pw_archive, sizeof g_pw_archive, "%s", archive);
+    snprintf(g_pw_dest, sizeof g_pw_dest, "%s", dest);
+    snprintf(g_pw_hint, sizeof g_pw_hint, "%s", wrong ? "Wrong password, try again" : "This archive is protected");
+    g_pw[0] = 0;
+    g_kb_row = 0;
+    g_kb_col = 0;
+    g_mode = MODE_PASSWORD;
+    sfx(SFX_SELECT);
+}
+
+static void kb_type(char ch)
+{
+    size_t n = strlen(g_pw);
+    if (n + 1 < sizeof g_pw) {
+        g_pw[n] = ch;
+        g_pw[n + 1] = 0;
+    }
+}
+
+static void kb_submit(void)
+{
+    char items[1][FO_PATH];
+    snprintf(items[0], FO_PATH, "%s", g_pw_archive);
+    snprintf(g_next_pw, sizeof g_next_pw, "%s", g_pw);
+    start_job_or_error(JOB_UNZIP, items, 1, g_pw_dest);
+}
+
+static void draw_password_panel(void)
+{
+    const int cols = 60;
+    const Panel p = panel_centered(cols, 16, 150);
+#ifndef UI_CLASSIC
+    if (g_modern) {
+        glass_panel((float)p.x, (float)p.y, (float)(cols * CELL_W), (float)(16 * CELL_H), 26);
+        ui_flush();
+    } else
+#endif
+        panel_draw(&p);
+    int x = p.x + 3 * CELL_W;
+    put(x, p.y + 2 * CELL_H, COL_TITLE, "%s", "Password");
+    put(x, p.y + 3 * CELL_H, COL_DIM, "%s", g_pw_hint);
+    char masked[70];
+    size_t n = strlen(g_pw);
+    for (size_t i = 0; i < n && i < 60; i++)
+        masked[i] = '*';
+    masked[n < 60 ? n : 60] = 0;
+    put(x, p.y + 5 * CELL_H, COL_TEXT, "[ %-56s]", masked);
+    for (int r = 0; r < 4; r++) {
+        for (int c = 0; c < KB_COLS; c++) {
+            int kx = x + c * 4 * CELL_W, ky = p.y + (7 + r * 2) * CELL_H;
+            const int sel = r == g_kb_row && c == g_kb_col;
+            if (sel)
+                bar_at(kx, ky, COL_ACCENT, 3);
+            put(kx, ky, sel ? COL_TEXT : COL_DIM, " %c ", KB_ROWS[r][c]);
+        }
+    }
+    put(x, p.y + 14 * CELL_H, COL_DIM, "A type  B delete  Y OK  Back cancel");
+}
+
+static void update_password(const Pad *p)
+{
+    if (p->pressed & PAD_UP)
+        g_kb_row = g_kb_row > 0 ? g_kb_row - 1 : 3;
+    if (p->pressed & PAD_DOWN)
+        g_kb_row = g_kb_row < 3 ? g_kb_row + 1 : 0;
+    if (p->pressed & PAD_LEFT)
+        g_kb_col = g_kb_col > 0 ? g_kb_col - 1 : KB_COLS - 1;
+    if (p->pressed & PAD_RIGHT)
+        g_kb_col = g_kb_col < KB_COLS - 1 ? g_kb_col + 1 : 0;
+    if (p->pressed & PAD_A) {
+        char ch = KB_ROWS[g_kb_row][g_kb_col];
+        if (ch) kb_type(ch);
+        sfx(SFX_MARK);
+    }
+    if (p->pressed & PAD_B) {
+        size_t n = strlen(g_pw);
+        if (n) g_pw[n - 1] = 0;
+        sfx(SFX_BACK);
+    }
+    if (p->pressed & PAD_Y) {
+        kb_submit();
+        return;
+    }
+    if (p->pressed & PAD_BACK) {
+        g_mode = MODE_BROWSE;
+        set_status(COL_DIM, "%s", "Cancelled");
+        sfx(SFX_BACK);
+    }
+}
+
 static void update(const Pad *p)
 {
     if (g_intro_frames > 0) {                      /* the opening screen: any button skips it */
@@ -915,6 +1030,10 @@ static void update(const Pad *p)
         }
         break;
 
+    case MODE_PASSWORD:
+        update_password(p);
+        break;
+
     case MODE_BUSY:
         if (p->pressed & PAD_B)
             __atomic_store_n(&g_job.fj.cancel, 1, __ATOMIC_RELAXED);
@@ -922,6 +1041,17 @@ static void update(const Pad *p)
             job_finish();
             const uint32_t errs = g_job.fj.errors, files = g_job.fj.files_done;
             const int rc = g_job.result;
+            if (g_job.kind == JOB_UNZIP && g_job.fj.needs_password && g_job.count == 1 &&
+                (!g_job.password[0] || g_job.fj.needs_password == 2)) {
+                char arch[FO_PATH], dest[FO_PATH];
+                snprintf(arch, sizeof arch, "%s", g_job_archive);
+                snprintf(dest, sizeof dest, "%s", g_job.dest);
+                const int wrong = g_job.fj.needs_password == 2;
+                fo_delete_tree(NULL, g_job.made);    /* only the folder this try made: the retry makes it again */
+                fo_job_destroy(&g_job.fj);
+                kb_open(arch, dest, wrong);
+                break;
+            }
             char keep[FO_PATH];
             snprintf(keep, sizeof keep, "%s", g_b.path);
             browser_load(&g_b, keep);
@@ -1161,6 +1291,8 @@ static void draw_frame_modern(void)
             const char *label = i == M_SOUND ? (g_sound_on ? T(S_SOUND_ON) : T(S_SOUND_OFF)) : T(g_menu_text[i]);
             put((int)x + 80, (int)(y + 78) + i * MROW_H + 4, COL_TEXT, "%s", label);
         }
+    } else if (g_mode == MODE_PASSWORD) {
+        draw_password_panel();
     } else if (g_mode == MODE_CONFIRM) {
         char msg[200];
         snprintf(msg, sizeof msg, T(S_CONFIRM), g_pending_delete);
@@ -1229,7 +1361,9 @@ static void draw_frame(void)
     if (m)
         put(SCREEN_W - 200, 56, COL_MARK, T(S_MARKED), m);
     draw_list();
-    if (g_mode == MODE_MENU)
+    if (g_mode == MODE_PASSWORD)
+        draw_password_panel();
+    else if (g_mode == MODE_MENU)
         draw_menu();
     else if (g_mode == MODE_CONFIRM)
         draw_confirm();
