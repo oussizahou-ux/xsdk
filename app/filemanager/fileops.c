@@ -460,7 +460,6 @@ static int zip_sink(void *ctx, const uint8_t *data, uint32_t len)
     return 0;
 }
 
-/* Build dest/name with every component made legal when dest is on the hard disk. */
 static int build_target(char *out, size_t cap, const char *dest, const char *entry_name)
 {
     int fatx = fo_path_is_fatx(dest);
@@ -651,6 +650,43 @@ static int arc_read_exact(int fd, uint64_t off, void *buf, uint32_t len)
     return 0;
 }
 
+static int arc_write_bytes(FileJob *j, const char *out_path, const uint8_t *data,
+                           uint64_t size, uint64_t *carry)
+{
+    int out_fd = open(out_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (out_fd < 0) {
+        note_error(j, "cannot create", out_path);
+        return FO_ERR_IO;
+    }
+    uint64_t off = 0;
+    while (off < size) {
+        if (cancelled(j)) {
+            close(out_fd);
+            unlink(out_path);
+            return FO_ERR_CANCEL;
+        }
+        uint64_t rem = size - off;
+        uint32_t chunk = rem > ARC_BUF ? ARC_BUF : (uint32_t)rem;
+        uint32_t w_off = 0;
+        while (w_off < chunk) {
+            ssize_t w = write(out_fd, data + off + w_off, chunk - w_off);
+            if (w <= 0) {
+                note_error(j, "write error", out_path);
+                close(out_fd);
+                unlink(out_path);
+                return FO_ERR_IO;
+            }
+            w_off += (uint32_t)w;
+        }
+        off += chunk;
+        progress(j, chunk, carry);
+    }
+    fsync(out_fd);
+    close(out_fd);
+    __atomic_add_fetch(&j->files_done, 1, __ATOMIC_RELAXED);
+    return FO_OK;
+}
+
 static int arc_copy_range(FileJob *j, int in_fd, uint64_t src_off, uint64_t size,
                           const char *out_path, uint64_t *carry)
 {
@@ -796,6 +832,376 @@ static int arc_prepare_target(FileJob *j, const char *dest_dir, const char *raw_
     return FO_OK;
 }
 
+/* ---------------- 7z parser & extractor ---------------- */
+
+enum {
+    S7_END = 0x00,
+    S7_HEADER = 0x01,
+    S7_MAIN_STREAMS_INFO = 0x04,
+    S7_FILES_INFO = 0x05,
+    S7_PACK_INFO = 0x06,
+    S7_UNPACK_INFO = 0x07,
+    S7_SUB_STREAMS_INFO = 0x08,
+    S7_SIZE = 0x09,
+    S7_CRC = 0x0A,
+    S7_FOLDER = 0x0B,
+    S7_CODERS_UNPACK_SIZE = 0x0C,
+    S7_NUM_UNPACK_STREAM = 0x0D,
+    S7_EMPTY_STREAM = 0x0E,
+    S7_EMPTY_FILE = 0x0F,
+    S7_NAME = 0x11
+};
+
+typedef struct {
+    const uint8_t *p;
+    const uint8_t *end;
+    int err;
+} S7Buf;
+
+static uint64_t s7_read_u64(S7Buf *b)
+{
+    if (b->err || b->p >= b->end) {
+        b->err = 1;
+        return 0;
+    }
+    uint8_t first = *b->p++;
+    if ((first & 0x80u) == 0)
+        return (uint64_t)first;
+    int num_extra = 0;
+    uint8_t mask = 0x40u;
+    while (num_extra < 7 && (first & mask) != 0) {
+        num_extra++;
+        mask >>= 1;
+    }
+    if (b->p + num_extra > b->end) {
+        b->err = 1;
+        return 0;
+    }
+    uint64_t val = (uint64_t)(first & (mask - 1u));
+    for (int i = 0; i < num_extra; i++)
+        val |= ((uint64_t)(*b->p++)) << (8 * (i + 1));
+    return val;
+}
+
+static uint8_t s7_read_u8(S7Buf *b)
+{
+    if (b->err || b->p >= b->end) {
+        b->err = 1;
+        return 0;
+    }
+    return *b->p++;
+}
+
+static int s7_read_bool_vec(S7Buf *b, uint32_t count, uint8_t **out_flags)
+{
+    uint8_t *flags = (uint8_t *)calloc(count ? count : 1u, 1);
+    if (!flags)
+        return -1;
+    uint8_t all_defined = s7_read_u8(b);
+    if (b->err) {
+        free(flags);
+        return -1;
+    }
+    if (all_defined) {
+        memset(flags, 1, count);
+        *out_flags = flags;
+        return 0;
+    }
+    uint8_t mask = 0;
+    uint8_t byte_val = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        if (mask == 0) {
+            byte_val = s7_read_u8(b);
+            if (b->err) {
+                free(flags);
+                return -1;
+            }
+            mask = 0x80u;
+        }
+        flags[i] = (byte_val & mask) ? 1u : 0u;
+        mask >>= 1;
+    }
+    *out_flags = flags;
+    return 0;
+}
+
+typedef struct {
+    uint8_t codec_id[16];
+    uint8_t codec_len;
+    uint64_t unpack_size;
+} S7Coder;
+
+typedef struct {
+    S7Coder *coders;
+    uint32_t num_coders;
+    uint64_t folder_unpack_size;
+    uint32_t num_unpack_streams;
+    uint64_t *sub_sizes;
+} S7Folder;
+
+typedef struct {
+    uint64_t *pack_sizes;
+    uint32_t num_pack_streams;
+    S7Folder *folders;
+    uint32_t num_folders;
+} S7Streams;
+
+static void s7_streams_free(S7Streams *st)
+{
+    free(st->pack_sizes);
+    st->pack_sizes = NULL;
+    if (st->folders) {
+        for (uint32_t i = 0; i < st->num_folders; i++) {
+            free(st->folders[i].coders);
+            free(st->folders[i].sub_sizes);
+        }
+        free(st->folders);
+        st->folders = NULL;
+    }
+}
+
+static int s7_parse_pack_info(S7Buf *b, S7Streams *st)
+{
+    (void)s7_read_u64(b);
+    uint64_t npack = s7_read_u64(b);
+    if (b->err || npack > 65536u)
+        return -1;
+    st->num_pack_streams = (uint32_t)npack;
+    if (st->num_pack_streams > 0) {
+        st->pack_sizes = (uint64_t *)calloc(st->num_pack_streams, sizeof(uint64_t));
+        if (!st->pack_sizes)
+            return -1;
+    }
+    while (!b->err && b->p < b->end) {
+        uint8_t id = s7_read_u8(b);
+        if (id == S7_END)
+            return 0;
+        if (id == S7_SIZE) {
+            for (uint32_t i = 0; i < st->num_pack_streams; i++)
+                st->pack_sizes[i] = s7_read_u64(b);
+        } else if (id == S7_CRC) {
+            uint8_t *defs = NULL;
+            if (s7_read_bool_vec(b, st->num_pack_streams, &defs) != 0)
+                return -1;
+            for (uint32_t i = 0; i < st->num_pack_streams; i++) {
+                if (defs[i]) {
+                    if (b->p + 4 > b->end) {
+                        free(defs);
+                        return -1;
+                    }
+                    b->p += 4;
+                }
+            }
+            free(defs);
+        } else {
+            return -1;
+        }
+    }
+    return -1;
+}
+
+static int s7_parse_unpack_info(S7Buf *b, S7Streams *st)
+{
+    while (!b->err && b->p < b->end) {
+        uint8_t id = s7_read_u8(b);
+        if (id == S7_END)
+            return 0;
+        if (id == S7_FOLDER) {
+            uint64_t nf = s7_read_u64(b);
+            uint8_t ext = s7_read_u8(b);
+            if (b->err || ext != 0 || nf > 65536u)
+                return -1;
+            st->num_folders = (uint32_t)nf;
+            if (st->num_folders > 0) {
+                st->folders = (S7Folder *)calloc(st->num_folders, sizeof(S7Folder));
+                if (!st->folders)
+                    return -1;
+            }
+            for (uint32_t f = 0; f < st->num_folders; f++) {
+                uint64_t nc = s7_read_u64(b);
+                if (b->err || nc == 0 || nc > 32u)
+                    return -1;
+                st->folders[f].num_coders = (uint32_t)nc;
+                st->folders[f].num_unpack_streams = 1;
+                st->folders[f].coders = (S7Coder *)calloc((size_t)nc, sizeof(S7Coder));
+                if (!st->folders[f].coders)
+                    return -1;
+                uint64_t total_in = 0, total_out = 0;
+                for (uint32_t c = 0; c < st->folders[f].num_coders; c++) {
+                    uint8_t flags = s7_read_u8(b);
+                    if (b->err)
+                        return -1;
+                    uint8_t id_size = (uint8_t)(flags & 0x0Fu);
+                    int is_complex = (flags & 0x10u) ? 1 : 0;
+                    int has_attrs = (flags & 0x20u) ? 1 : 0;
+                    if (id_size == 0 || id_size > 16u || b->p + id_size > b->end)
+                        return -1;
+                    st->folders[f].coders[c].codec_len = id_size;
+                    memcpy(st->folders[f].coders[c].codec_id, b->p, id_size);
+                    b->p += id_size;
+                    uint64_t in_s = 1, out_s = 1;
+                    if (is_complex) {
+                        in_s = s7_read_u64(b);
+                        out_s = s7_read_u64(b);
+                    }
+                    total_in += in_s;
+                    total_out += out_s;
+                    if (has_attrs) {
+                        uint64_t plen = s7_read_u64(b);
+                        if (b->err || b->p + plen > b->end)
+                            return -1;
+                        b->p += plen;
+                    }
+                }
+                uint64_t num_binds = total_out > 0 ? (total_out - 1u) : 0;
+                for (uint64_t k = 0; k < num_binds; k++) {
+                    (void)s7_read_u64(b);
+                    (void)s7_read_u64(b);
+                }
+                uint64_t num_packed = (total_in > num_binds) ? (total_in - num_binds) : 1u;
+                if (num_packed > 1u) {
+                    for (uint64_t k = 0; k < num_packed; k++)
+                        (void)s7_read_u64(b);
+                }
+            }
+        } else if (id == S7_CODERS_UNPACK_SIZE) {
+            for (uint32_t f = 0; f < st->num_folders; f++) {
+                uint64_t f_out = 0;
+                for (uint32_t c = 0; c < st->folders[f].num_coders; c++) {
+                    uint64_t us = s7_read_u64(b);
+                    st->folders[f].coders[c].unpack_size = us;
+                    f_out = us;
+                }
+                st->folders[f].folder_unpack_size = f_out;
+            }
+        } else if (id == S7_CRC) {
+            uint8_t *defs = NULL;
+            if (s7_read_bool_vec(b, st->num_folders, &defs) != 0)
+                return -1;
+            for (uint32_t f = 0; f < st->num_folders; f++) {
+                if (defs[f]) {
+                    if (b->p + 4 > b->end) {
+                        free(defs);
+                        return -1;
+                    }
+                    b->p += 4;
+                }
+            }
+            free(defs);
+        } else {
+            return -1;
+        }
+    }
+    return -1;
+}
+
+static int s7_parse_sub_streams_info(S7Buf *b, S7Streams *st)
+{
+    for (uint32_t f = 0; f < st->num_folders; f++)
+        st->folders[f].num_unpack_streams = 1;
+    while (!b->err && b->p < b->end) {
+        uint8_t id = s7_read_u8(b);
+        if (id == S7_END)
+            break;
+        if (id == S7_NUM_UNPACK_STREAM) {
+            for (uint32_t f = 0; f < st->num_folders; f++) {
+                uint64_t nus = s7_read_u64(b);
+                if (b->err || nus > 65536u)
+                    return -1;
+                st->folders[f].num_unpack_streams = (uint32_t)nus;
+            }
+        } else if (id == S7_SIZE) {
+            for (uint32_t f = 0; f < st->num_folders; f++) {
+                uint32_t nus = st->folders[f].num_unpack_streams;
+                if (nus == 0)
+                    continue;
+                st->folders[f].sub_sizes = (uint64_t *)calloc(nus, sizeof(uint64_t));
+                if (!st->folders[f].sub_sizes)
+                    return -1;
+                uint64_t sum = 0;
+                for (uint32_t s = 0; s + 1 < nus; s++) {
+                    uint64_t sz = s7_read_u64(b);
+                    st->folders[f].sub_sizes[s] = sz;
+                    sum += sz;
+                }
+                if (sum <= st->folders[f].folder_unpack_size)
+                    st->folders[f].sub_sizes[nus - 1] = st->folders[f].folder_unpack_size - sum;
+            }
+        } else if (id == S7_CRC) {
+            uint32_t total_subs = 0;
+            for (uint32_t f = 0; f < st->num_folders; f++)
+                total_subs += st->folders[f].num_unpack_streams;
+            uint8_t *defs = NULL;
+            if (s7_read_bool_vec(b, total_subs, &defs) != 0)
+                return -1;
+            for (uint32_t i = 0; i < total_subs; i++) {
+                if (defs[i]) {
+                    if (b->p + 4 > b->end) {
+                        free(defs);
+                        return -1;
+                    }
+                    b->p += 4;
+                }
+            }
+            free(defs);
+        } else {
+            return -1;
+        }
+    }
+    for (uint32_t f = 0; f < st->num_folders; f++) {
+        if (!st->folders[f].sub_sizes && st->folders[f].num_unpack_streams == 1) {
+            st->folders[f].sub_sizes = (uint64_t *)calloc(1, sizeof(uint64_t));
+            if (!st->folders[f].sub_sizes)
+                return -1;
+            st->folders[f].sub_sizes[0] = st->folders[f].folder_unpack_size;
+        }
+    }
+    return 0;
+}
+
+static int s7_parse_streams_info(S7Buf *b, S7Streams *st)
+{
+    while (!b->err && b->p < b->end) {
+        uint8_t id = s7_read_u8(b);
+        if (id == S7_END)
+            return 0;
+        if (id == S7_PACK_INFO) {
+            if (s7_parse_pack_info(b, st) != 0)
+                return -1;
+        } else if (id == S7_UNPACK_INFO) {
+            if (s7_parse_unpack_info(b, st) != 0)
+                return -1;
+        } else if (id == S7_SUB_STREAMS_INFO) {
+            if (s7_parse_sub_streams_info(b, st) != 0)
+                return -1;
+        } else {
+            return -1;
+        }
+    }
+    return -1;
+}
+
+static void s7_utf16le_to_utf8(const uint8_t *src, size_t byte_len, char *dst, size_t dst_cap)
+{
+    size_t o = 0;
+    for (size_t i = 0; i + 1 < byte_len && o + 4 < dst_cap; i += 2) {
+        uint16_t ch = (uint16_t)src[i] | ((uint16_t)src[i + 1] << 8);
+        if (ch == 0)
+            break;
+        if (ch < 0x80u) {
+            dst[o++] = (char)ch;
+        } else if (ch < 0x800u) {
+            dst[o++] = (char)(0xC0u | (ch >> 6));
+            dst[o++] = (char)(0x80u | (ch & 0x3Fu));
+        } else {
+            dst[o++] = (char)(0xE0u | (ch >> 12));
+            dst[o++] = (char)(0x80u | ((ch >> 6) & 0x3Fu));
+            dst[o++] = (char)(0x80u | (ch & 0x3Fu));
+        }
+    }
+    dst[o] = 0;
+}
+
 static int fo_extract_7z(FileJob *j, const char *arc_path, const char *dest_dir)
 {
     int fd = open(arc_path, O_RDONLY);
@@ -809,35 +1215,277 @@ static int fo_extract_7z(FileJob *j, const char *arc_path, const char *dest_dir)
         note_error(j, "invalid 7z file", arc_path);
         return FO_ERR_ARC;
     }
-    uint8_t hdr[32];
-    if (arc_read_exact(fd, 0, hdr, 32) != 0) {
+    uint64_t fsize = (uint64_t)st.st_size;
+    uint8_t sig_hdr[32];
+    if (arc_read_exact(fd, 0, sig_hdr, 32) != 0) {
         close(fd);
         note_error(j, "read error", arc_path);
         return FO_ERR_IO;
     }
     static const uint8_t sig7z[6] = { 0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C };
-    if (memcmp(hdr, sig7z, 6) != 0) {
+    if (memcmp(sig_hdr, sig7z, 6) != 0) {
         close(fd);
         note_error(j, "bad 7z signature", arc_path);
         return FO_ERR_ARC;
     }
-    uint64_t next_hdr_off = arc_rd64_le(hdr + 12);
-    uint64_t next_hdr_size = arc_rd64_le(hdr + 20);
-    if (32ull + next_hdr_off + next_hdr_size > (uint64_t)st.st_size) {
+    uint64_t next_hdr_off = arc_rd64_le(sig_hdr + 12);
+    uint64_t next_hdr_size = arc_rd64_le(sig_hdr + 20);
+    if (next_hdr_size > 64u * 1024u * 1024u || 32ull + next_hdr_off + next_hdr_size > fsize) {
         close(fd);
-        note_error(j, "truncated 7z header", arc_path);
+        note_error(j, "invalid 7z header", arc_path);
         return FO_ERR_ARC;
     }
+
+    uint8_t *hdr_raw = (uint8_t *)malloc((size_t)(next_hdr_size ? next_hdr_size : 1u));
+    if (!hdr_raw) {
+        close(fd);
+        return FO_ERR_NOMEM;
+    }
+    if (next_hdr_size > 0 && arc_read_exact(fd, 32ull + next_hdr_off, hdr_raw, (uint32_t)next_hdr_size) != 0) {
+        free(hdr_raw);
+        close(fd);
+        note_error(j, "read error", arc_path);
+        return FO_ERR_IO;
+    }
+
+    if (next_hdr_size == 0 || hdr_raw[0] != S7_HEADER) {
+        free(hdr_raw);
+        close(fd);
+        note_error(j, "7z compressed header unsupported", arc_path);
+        return FO_ERR_ARC;
+    }
+
+    S7Buf hb = { hdr_raw + 1, hdr_raw + next_hdr_size, 0 };
+    S7Streams streams;
+    memset(&streams, 0, sizeof streams);
+
+    uint32_t num_files = 0;
+    uint8_t *empty_stream = NULL;
+    uint8_t *empty_file = NULL;
+    char (*names)[FO_NAME] = NULL;
+
+    while (!hb.err && hb.p < hb.end) {
+        uint8_t nid = s7_read_u8(&hb);
+        if (nid == S7_END)
+            break;
+        if (nid == S7_MAIN_STREAMS_INFO) {
+            if (s7_parse_streams_info(&hb, &streams) != 0) {
+                hb.err = 1;
+                break;
+            }
+        } else if (nid == S7_FILES_INFO) {
+            uint64_t nf = s7_read_u64(&hb);
+            if (hb.err || nf > MAX_ENTRIES) {
+                hb.err = 1;
+                break;
+            }
+            num_files = (uint32_t)nf;
+            names = (char (*)[FO_NAME])calloc(num_files ? num_files : 1u, FO_NAME);
+            if (!names) {
+                hb.err = 1;
+                break;
+            }
+            while (!hb.err && hb.p < hb.end) {
+                uint8_t fid = s7_read_u8(&hb);
+                if (fid == S7_END)
+                    break;
+                uint64_t prop_size = s7_read_u64(&hb);
+                if (hb.err || hb.p + prop_size > hb.end) {
+                    hb.err = 1;
+                    break;
+                }
+                S7Buf pb = { hb.p, hb.p + prop_size, 0 };
+                if (fid == S7_EMPTY_STREAM) {
+                    free(empty_stream);
+                    empty_stream = NULL;
+                    if (s7_read_bool_vec(&pb, num_files, &empty_stream) != 0)
+                        hb.err = 1;
+                } else if (fid == S7_EMPTY_FILE) {
+                    uint32_t n_empty = 0;
+                    if (empty_stream) {
+                        for (uint32_t i = 0; i < num_files; i++)
+                            if (empty_stream[i])
+                                n_empty++;
+                    }
+                    free(empty_file);
+                    empty_file = NULL;
+                    if (s7_read_bool_vec(&pb, n_empty, &empty_file) != 0)
+                        hb.err = 1;
+                } else if (fid == S7_NAME) {
+                    uint8_t ext = s7_read_u8(&pb);
+                    if (pb.err || ext != 0) {
+                        hb.err = 1;
+                        break;
+                    }
+                    const uint8_t *np = pb.p;
+                    for (uint32_t i = 0; i < num_files; i++) {
+                        size_t rem_b = (size_t)(pb.end - np);
+                        size_t n_chars_bytes = 0;
+                        while (n_chars_bytes + 1 < rem_b) {
+                            if (np[n_chars_bytes] == 0 && np[n_chars_bytes + 1] == 0)
+                                break;
+                            n_chars_bytes += 2;
+                        }
+                        s7_utf16le_to_utf8(np, n_chars_bytes, names[i], FO_NAME);
+                        np += n_chars_bytes + 2;
+                        if (np > pb.end)
+                            break;
+                    }
+                }
+                hb.p += prop_size;
+            }
+        } else {
+            uint64_t skip_sz = s7_read_u64(&hb);
+            if (hb.err || hb.p + skip_sz > hb.end) {
+                hb.err = 1;
+                break;
+            }
+            hb.p += skip_sz;
+        }
+    }
+
+    if (hb.err || !names) {
+        free(names);
+        free(empty_stream);
+        free(empty_file);
+        s7_streams_free(&streams);
+        free(hdr_raw);
+        close(fd);
+        note_error(j, "corrupt 7z archive", arc_path);
+        return FO_ERR_ARC;
+    }
+
     if (fo_mkdirs(dest_dir) != FO_OK) {
+        free(names);
+        free(empty_stream);
+        free(empty_file);
+        s7_streams_free(&streams);
+        free(hdr_raw);
         close(fd);
         note_error(j, "cannot create folder", dest_dir);
         return FO_ERR_IO;
     }
-    set_current(j, fo_basename(arc_path));
+
+    uint64_t total_bytes = 0;
+    for (uint32_t f = 0; f < streams.num_folders; f++)
+        total_bytes += streams.folders[f].folder_unpack_size;
+    uint64_t tk = (total_bytes + 1023u) >> 10;
+    j->total_kb = tk > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)tk;
+
+    typedef struct {
+        int has_data;
+        uint32_t folder_idx;
+        uint64_t offset;
+        uint64_t size;
+    } S7FileLoc;
+
+    S7FileLoc *locs = (S7FileLoc *)calloc(num_files ? num_files : 1u, sizeof(S7FileLoc));
+    uint32_t empty_idx = 0;
+    if (locs) {
+        uint32_t cur_f = 0, cur_s = 0;
+        uint64_t cur_off = 0;
+        for (uint32_t i = 0; i < num_files; i++) {
+            int is_emp = (empty_stream && empty_stream[i]) ? 1 : 0;
+            if (is_emp)
+                continue;
+            while (cur_f < streams.num_folders && cur_s >= streams.folders[cur_f].num_unpack_streams) {
+                cur_f++;
+                cur_s = 0;
+                cur_off = 0;
+            }
+            if (cur_f < streams.num_folders) {
+                uint64_t ssz = streams.folders[cur_f].sub_sizes ? streams.folders[cur_f].sub_sizes[cur_s] : 0;
+                locs[i].has_data = 1;
+                locs[i].folder_idx = cur_f;
+                locs[i].offset = cur_off;
+                locs[i].size = ssz;
+                cur_off += ssz;
+                cur_s++;
+            }
+        }
+    }
+
+    int result = FO_OK;
+    uint64_t carry = 0;
+    int extracted_any = 0;
+    int unsupported_codec = 0;
+
+    for (uint32_t i = 0; i < num_files; i++) {
+        if (cancelled(j)) {
+            result = FO_ERR_CANCEL;
+            break;
+        }
+        if (!names[i][0])
+            continue;
+
+        int is_emp = (empty_stream && empty_stream[i]) ? 1 : 0;
+        int is_dir = 0;
+        if (is_emp) {
+            int is_ef = (empty_file && empty_idx < num_files) ? empty_file[empty_idx++] : 0;
+            is_dir = is_ef ? 0 : 1;
+        } else {
+            size_t nlen = strlen(names[i]);
+            if (nlen > 0 && (names[i][nlen - 1] == '/' || names[i][nlen - 1] == '\\'))
+                is_dir = 1;
+        }
+
+        set_current(j, fo_basename(names[i]));
+        char target[FO_PATH];
+        if (arc_prepare_target(j, dest_dir, names[i], is_dir, target, sizeof target) != FO_OK)
+            continue;
+        if (is_dir)
+            continue;
+
+        if (is_emp || !locs || !locs[i].has_data) {
+            int wrc = arc_write_bytes(j, target, (const uint8_t *)"", 0, &carry);
+            if (wrc == FO_ERR_CANCEL) {
+                result = FO_ERR_CANCEL;
+                break;
+            }
+            if (wrc == FO_OK)
+                extracted_any = 1;
+            continue;
+        }
+
+        uint32_t fidx = locs[i].folder_idx;
+        if (fidx < streams.num_folders && streams.folders[fidx].num_coders > 0) {
+            const S7Coder *c0 = &streams.folders[fidx].coders[0];
+            uint64_t p_off = 32ull;
+            for (uint32_t pf = 0; pf < fidx && pf < streams.num_pack_streams; pf++)
+                p_off += streams.pack_sizes[pf];
+            uint64_t p_sz = (fidx < streams.num_pack_streams) ? streams.pack_sizes[fidx] : 0;
+
+            if (c0->codec_len == 1 && c0->codec_id[0] == 0x00u &&
+                locs[i].offset + locs[i].size <= p_sz && p_off + locs[i].offset + locs[i].size <= fsize) {
+                int crc = arc_copy_range(j, fd, p_off + locs[i].offset, locs[i].size, target, &carry);
+                if (crc == FO_ERR_CANCEL) {
+                    result = FO_ERR_CANCEL;
+                    break;
+                }
+                if (crc == FO_OK)
+                    extracted_any = 1;
+            } else {
+                unsupported_codec++;
+            }
+        }
+    }
+
+    free(locs);
+    free(names);
+    free(empty_stream);
+    free(empty_file);
+    s7_streams_free(&streams);
+    free(hdr_raw);
     close(fd);
-    note_error(j, "7z LZMA codec pending", arc_path);
-    return FO_ERR_ARC;
+
+    if (result == FO_OK && !extracted_any && unsupported_codec > 0) {
+        note_error(j, "7z LZMA compressed needs codec", arc_path);
+        return FO_ERR_ARC;
+    }
+    return result;
 }
+
+/* ---------------- RAR4 extractor (Store method 0x30) ---------------- */
 
 static int fo_extract_rar(FileJob *j, const char *arc_path, const char *dest_dir)
 {
