@@ -22,6 +22,7 @@
 #include "xsdk/text.h"
 
 #include "fileops.h"
+#include "player.h"
 #ifndef UI_CLASSIC
 #include "ui2d.h"
 #endif
@@ -297,6 +298,9 @@ static void *audio_main(void *arg)
             frame[XSDK_AUDIO_FRONT_LEFT * XSDK_AUDIO_FRAME_SAMPLES + i] = sample;
             frame[XSDK_AUDIO_FRONT_RIGHT * XSDK_AUDIO_FRAME_SAMPLES + i] = sample;
         }
+        player_mix(frame + XSDK_AUDIO_FRONT_LEFT * XSDK_AUDIO_FRAME_SAMPLES,
+                   frame + XSDK_AUDIO_FRONT_RIGHT * XSDK_AUDIO_FRAME_SAMPLES,
+                   XSDK_AUDIO_FRAME_SAMPLES, 0.6f);
         xsdk_audio_queue_frame();
     }
     return NULL;
@@ -658,6 +662,7 @@ static void job_finish(void)
 typedef struct {
     uint16_t down, pressed;           /* held now / newly pressed this frame */
     int stick_y;
+    int lt_pressed, rt_pressed;       /* the triggers, pressed this frame */
 } Pad;
 
 static Pad read_pad(void)
@@ -673,7 +678,12 @@ static Pad read_pad(void)
     if (in.gamepad.thumb_ly < -16000)
         b |= PAD_DOWN;
 
-    Pad p = { b, (uint16_t)(b & ~prev), 0 };
+    static int lt_prev, rt_prev;
+    Pad p = { b, (uint16_t)(b & ~prev), 0, 0, 0 };
+    p.lt_pressed = in.gamepad.left_trigger > 128 && !lt_prev;
+    p.rt_pressed = in.gamepad.right_trigger > 128 && !rt_prev;
+    lt_prev = in.gamepad.left_trigger > 128;
+    rt_prev = in.gamepad.right_trigger > 128;
     /* auto-repeat for up / down */
     hold_up = (b & PAD_UP) ? hold_up + 1 : 0;
     hold_down = (b & PAD_DOWN) ? hold_down + 1 : 0;
@@ -987,8 +997,49 @@ static void update_password(const Pad *p)
     }
 }
 
+static bool is_wav(const char *name)
+{
+    const size_t l = strlen(name);
+    return l > 4 && !strcasecmp(name + l - 4, ".wav");
+}
+
+/* The WAV files of the current folder, in the list's order, from the one under the cursor. */
+static void start_music_from_folder(const Browser *b)
+{
+    static char paths[PLAYER_MAX_TRACKS][PLAYER_PATH];
+    int n = 0, start = 0;
+    for (int i = 0; i < b->count && n < PLAYER_MAX_TRACKS; i++) {
+        if (b->list[i].is_dir || !is_wav(b->list[i].name))
+            continue;
+        if (i == b->cursor)
+            start = n;
+        if (fo_join(paths[n], PLAYER_PATH, b->path, b->list[i].name) == FO_OK)
+            n++;
+    }
+    player_set_list((const char (*)[PLAYER_PATH])paths, n, start);
+    if (player_play()) {
+        set_status(COL_MARK, "%s", "Playing");
+        sfx(SFX_SELECT);
+    } else {
+        set_status(COL_ERR, "%s", player_error());
+        sfx(SFX_ERROR);
+    }
+}
+
 static void update(const Pad *p)
 {
+    if (player_active()) {
+        if (p->pressed & PAD_START)
+            player_toggle_pause();
+        if (p->rt_pressed) {
+            if (player_index() + 1 < player_count()) player_next(); else player_stop();
+        }
+        if (p->lt_pressed)
+            player_prev();
+        if (player_track_ended()) {                 /* the song is over: the next one, or stop after the last */
+            if (player_index() + 1 < player_count()) player_next(); else player_stop();
+        }
+    }
     if (g_intro_frames > 0) {                      /* the opening screen: any button skips it */
         if (p->pressed)
             g_intro_frames = 0;
@@ -1019,6 +1070,8 @@ static void update(const Pad *p)
             if (e->is_dir) {
                 enter_dir(&g_b, e->name);
                 sfx(SFX_SELECT);
+            } else if (is_wav(e->name) && g_b.path[0]) {
+                start_music_from_folder(&g_b);
             }
         }
         if (p->pressed & PAD_B) {
@@ -1250,6 +1303,8 @@ static void draw_intro_modern(void)
     ui_flush();
 }
 
+static void draw_now_playing(int x, int y);
+
 static void draw_frame_modern(void)
 {
     if (g_intro_frames > 0) {
@@ -1315,6 +1370,7 @@ static void draw_frame_modern(void)
         put(MLIST_X + 2, 622, COL_DIM, g_clip.move ? T(S_CLIP_MOVE) : T(S_CLIP_COPY), g_clip.count);
     }
     put_centered(640.0f, 663, 0xFFB4BCC8, T(S_HELP));
+    draw_now_playing(MLIST_X + 2, 118);
 
     /* ---- a dialog over everything */
     if (g_mode == MODE_MENU) {
@@ -1382,6 +1438,17 @@ static void draw_intro(void)
     xsdk_text_draw((SCREEN_W - (int)w) / 2, 420, 1, COL_DIM, T(S_DEV));
 }
 
+static void draw_now_playing(int x, int y)
+{
+    if (!player_active())
+        return;
+    const PlayerInfo inf = player_info();
+    const uint32_t pos = player_position_seconds();
+    put(x, y, COL_MARK, "%s %s  -  %s   %u:%02u / %u:%02u",
+        player_paused() ? "||" : ">", inf.title, inf.artist,
+        (unsigned)(pos / 60), (unsigned)(pos % 60), (unsigned)(inf.seconds / 60), (unsigned)(inf.seconds % 60));
+}
+
 static void draw_frame(void)
 {
 #ifndef UI_CLASSIC
@@ -1398,6 +1465,7 @@ static void draw_frame(void)
     xsdk_text_draw(MARGIN_X, 6, 2, COL_TITLE, T(S_TITLE));
     put(SCREEN_W - MARGIN_X - 240, 14, COL_DIM, "%s", T(S_DEV));
     put(MARGIN_X, 56, COL_DIM, "%s", g_b.path[0] ? g_b.path : T(S_DRIVES));
+    draw_now_playing(MARGIN_X, 78);
     int m = marked_count(&g_b);
     if (m)
         put(SCREEN_W - 200, 56, COL_MARK, T(S_MARKED), m);
@@ -1455,6 +1523,7 @@ int main(void)
 #endif
 
     audio_start();
+    player_init();
     sfx(SFX_INTRO);
     browser_load(&g_b, "");
 
@@ -1487,6 +1556,7 @@ int main(void)
         job_finish();
     }
     browser_free(&g_b);
+    player_shutdown();
     audio_stop();
 #ifndef UI_CLASSIC
     if (g_modern)
