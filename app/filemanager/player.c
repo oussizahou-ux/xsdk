@@ -4,7 +4,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef PLAYER_XSDK
+#include "xsdk/thread.h"
+#define IDLE_MS(ms) ((void)xsdk_thread_sleep(ms))      /* the console: xsdk's sleep (usleep is not in its C library) */
+#else
 #include <unistd.h>
+#define IDLE_MS(ms) usleep((ms) * 1000)
+#endif
 
 enum { RATE = 48000, RING = 1 << 16 };       /* ring: 65536 stereo frames, about 1.4 s */
 
@@ -110,7 +116,7 @@ static void *reader_main(void *arg)
         bool go = open_ok && file && !paused && !at_eof && room >= 2048;
         if (!go) {
             pthread_mutex_unlock(&lock);
-            usleep(5000);
+            IDLE_MS(5);
             continue;
         }
         uint32_t want = room < 4096 ? room : 4096;
