@@ -23,6 +23,7 @@
 
 #include "fileops.h"
 #include "player.h"
+#include "music.h"
 #ifndef UI_CLASSIC
 #include "ui2d.h"
 #endif
@@ -1026,19 +1027,36 @@ static void start_music_from_folder(const Browser *b)
     }
 }
 
-static void update(const Pad *p)
+enum { CARD_FRAMES = 300 };                 /* the player card stays 5 seconds after the last press */
+static int g_card_frames;
+
+static void next_or_loop(void)
 {
+    if (player_index() + 1 < player_count()) player_next();
+    else player_restart_list();
+}
+
+static void update(const Pad *p0)
+{
+    Pad q = *p0;
+    const Pad *p = &q;
+    if (g_card_frames > 0 && p0->pressed)
+        g_card_frames = CARD_FRAMES;                       /* any press keeps the card up */
+    if (p0->pressed & PAD_START) {                         /* Start: show or hide the card */
+        if (g_card_frames > 0) g_card_frames = 0;
+        else g_card_frames = CARD_FRAMES;
+    }
+    if (g_card_frames > 0) {                               /* the card takes these buttons */
+        if (p0->pressed & PAD_LEFT) player_prev();
+        if (p0->pressed & PAD_RIGHT) next_or_loop();
+        if (p0->pressed & PAD_A) player_toggle_pause();
+        if (p0->pressed & PAD_B) g_card_frames = 0;
+        q.pressed &= (uint16_t)~(PAD_LEFT | PAD_RIGHT | PAD_A | PAD_B);
+    }
     if (player_active()) {
-        if (p->pressed & PAD_START)
-            player_toggle_pause();
-        if (p->rt_pressed) {
-            if (player_index() + 1 < player_count()) player_next(); else player_stop();
-        }
-        if (p->lt_pressed)
-            player_prev();
-        if (player_track_ended()) {                 /* the song is over: the next one, or stop after the last */
-            if (player_index() + 1 < player_count()) player_next(); else player_stop();
-        }
+        if (p->rt_pressed) next_or_loop();
+        if (p->lt_pressed) player_prev();
+        if (player_track_ended()) next_or_loop();          /* the song is over: the next one, back to the first after the last */
     }
     if (g_intro_frames > 0) {                      /* the opening screen: any button skips it */
         if (p->pressed)
@@ -1305,6 +1323,46 @@ static void draw_intro_modern(void)
 
 static void draw_now_playing(int x, int y);
 
+static int cover_index_of(const PlayerInfo *inf)
+{
+    char name[512];
+    if (inf->artist[0]) snprintf(name, sizeof name, "%s - %s", inf->title, inf->artist);
+    else snprintf(name, sizeof name, "%s", inf->title);
+    for (int i = 0; i < ui_cover_count(); i++)
+        if (!strcmp(name, ui_cover_name(i)))
+            return i;
+    return -1;
+}
+
+/* The player card: cover, name, artist, progress and the three buttons (the pictures from the sprite sheet). */
+static void draw_card_modern(void)
+{
+    if (g_card_frames <= 0 || !player_active())
+        return;
+    const PlayerInfo inf = player_info();
+    const uint32_t pos = player_position_seconds();
+    const float x = 840.0f, y = 16.0f, w = 420.0f, h = 104.0f;
+    glass_panel(x, y, w, h, 22.0f);
+    const int idx = cover_index_of(&inf);
+    if (idx >= 0)
+        ui_cover(idx, x + 12.0f, y + 12.0f, 80.0f, 14.0f, 1.0f);
+    else
+        ui_fill(x + 12.0f, y + 12.0f, 80.0f, 80.0f, 14.0f, 0xFF26324A);
+    const float bx = x + 108.0f, bar_w = w - 130.0f;
+    float frac = inf.seconds ? (float)pos / (float)inf.seconds : 0.0f;
+    if (frac > 1.0f) frac = 1.0f;
+    ui_fill(bx, y + 62.0f, bar_w, 4.0f, 2.0f, 0x33FFFFFF);
+    ui_fill(bx, y + 62.0f, bar_w * frac, 4.0f, 2.0f, 0xFF0A84FF);
+    ui_button(6, bx, y + 72.0f, 26.0f, 1.0f);                                  /* previous */
+    ui_button(player_paused() ? 4 : 1, bx + 34.0f, y + 70.0f, 30.0f, 1.0f);    /* play / pause */
+    ui_button(8, bx + 70.0f, y + 72.0f, 26.0f, 1.0f);                          /* next */
+    ui_flush();
+    xsdk_text_draw((int)bx, (int)y + 12, 1, COL_TEXT, inf.title);
+    put((int)bx, (int)y + 34, COL_DIM, "%s", inf.artist);
+    put((int)bx + 112, (int)y + 78, COL_DIM, "%u:%02u / %u:%02u",
+        (unsigned)(pos / 60), (unsigned)(pos % 60), (unsigned)(inf.seconds / 60), (unsigned)(inf.seconds % 60));
+}
+
 static void draw_frame_modern(void)
 {
     if (g_intro_frames > 0) {
@@ -1338,7 +1396,8 @@ static void draw_frame_modern(void)
 
     /* ---- the text over them */
     xsdk_text_draw(MLIST_X, 34, 2, COL_TEXT, T(S_TITLE));
-    put(MLIST_X + MLIST_W - 240, 48, COL_DIM, "%s", T(S_DEV));
+    if (g_card_frames <= 0)
+        put(MLIST_X + MLIST_W - 240, 48, COL_DIM, "%s", T(S_DEV));
     put(MLIST_X + 2, 92, COL_DIM, "%s", b->path[0] ? b->path : T(S_DRIVES));
     int m = marked_count(b);
     if (m)
@@ -1371,6 +1430,7 @@ static void draw_frame_modern(void)
     }
     put_centered(640.0f, 663, 0xFFB4BCC8, T(S_HELP));
     draw_now_playing(MLIST_X + 2, 118);
+    draw_card_modern();
 
     /* ---- a dialog over everything */
     if (g_mode == MODE_MENU) {
@@ -1440,7 +1500,7 @@ static void draw_intro(void)
 
 static void draw_now_playing(int x, int y)
 {
-    if (!player_active())
+    if (!player_active() || (g_modern && g_card_frames > 0))
         return;
     const PlayerInfo inf = player_info();
     const uint32_t pos = player_position_seconds();
@@ -1524,10 +1584,19 @@ int main(void)
 
     audio_start();
     player_init();
+    {
+        char mdir[MUSIC_PATH];
+        if (music_find(mdir, sizeof mdir) && music_load(mdir) > 0 && player_play()) {
+            xsdk_log_write("files: music from %s (%d songs)", mdir, player_count());
+            g_card_frames = CARD_FRAMES;
+        }
+    }
     sfx(SFX_INTRO);
     browser_load(&g_b, "");
 
     while (!g_quit) {
+        if (g_card_frames > 0)
+            g_card_frames--;
         const Pad pad = read_pad();
         update(&pad);
 

@@ -14,6 +14,8 @@
 #include "xsdk/texture.h"
 
 #include "FILES_oussi_shaders.h"
+#include "buttons_data.h"
+#include "covers_data.h"
 #include "icons_data.h"
 #include "poster_data.h"
 
@@ -29,7 +31,9 @@ enum {
     INDICES_PER_QUAD = 6,
     WAIT_TIMEOUT_MS = 1000,
     TEXTURE_ICONS = 0,
-    TEXTURE_POSTER = 1
+    TEXTURE_POSTER = 1,
+    TEXTURE_COVER0 = 2,
+    TEXTURE_BUTTON0 = 2 + COVER_COUNT
 };
 
 static const uint32_t quad_indices[INDICES_PER_QUAD] = { 0, 1, 2, 2, 1, 3 };
@@ -47,6 +51,8 @@ typedef struct {
     bool open;
     XsdkTexture icons;
     XsdkTexture poster;
+    XsdkTexture covers[COVER_COUNT];
+    XsdkTexture buttons[BUTTON_COUNT];
     XsdkSamplerState sampler;
     XsdkShader vertex;
     XsdkShader pixel;
@@ -86,6 +92,21 @@ static NTSTATUS make_textures(void)
     }
     xsdk_texture_upload(&ui.poster, 0, poster_dxt1, POSTER_ROW_BYTES);
     xsdk_gpu_invalidate(ui.poster.address, ui.poster.size_bytes);
+
+    for (int i = 0; i < COVER_COUNT; i++) {
+        st = xsdk_texture_create(&ui.covers[i], XSDK_FORMAT_DXT1, COVER_SIDE, COVER_SIDE, 1, true);
+        if (!NT_SUCCESS(st))
+            return st;
+        xsdk_texture_upload(&ui.covers[i], 0, cover_data[i], (COVER_SIDE / 4) * 8);
+        xsdk_gpu_invalidate(ui.covers[i].address, ui.covers[i].size_bytes);
+    }
+    for (int i = 0; i < BUTTON_COUNT; i++) {
+        st = xsdk_texture_create(&ui.buttons[i], XSDK_FORMAT_DXT1, BUTTON_SIDE, BUTTON_SIDE, 1, true);
+        if (!NT_SUCCESS(st))
+            return st;
+        xsdk_texture_upload(&ui.buttons[i], 0, button_data[i], (BUTTON_SIDE / 4) * 8);
+        xsdk_gpu_invalidate(ui.buttons[i].address, ui.buttons[i].size_bytes);
+    }
 
     const XsdkSampler sampler = { .mag_filter = XSDK_FILTER_LINEAR,
         .min_filter = XSDK_FILTER_LINEAR,
@@ -136,6 +157,10 @@ static void release(void)
         xsdk_gpu_free(ui.ring);
     xsdk_shader_free(&ui.pixel);
     xsdk_shader_free(&ui.vertex);
+    for (int i = 0; i < COVER_COUNT; i++)
+        xsdk_texture_free(&ui.covers[i]);
+    for (int i = 0; i < BUTTON_COUNT; i++)
+        xsdk_texture_free(&ui.buttons[i]);
     xsdk_texture_free(&ui.poster);
     xsdk_texture_free(&ui.icons);
     memset(&ui, 0, sizeof ui);
@@ -187,13 +212,21 @@ void ui_close(void)
 
 static float channel(uint32_t value) { return (float)(value & 0xFF) / 255.0f; }
 
+static const XsdkTexture *texture_of(int which)
+{
+    if (which == TEXTURE_ICONS) return &ui.icons;
+    if (which == TEXTURE_POSTER) return &ui.poster;
+    if (which >= TEXTURE_COVER0 && which < TEXTURE_BUTTON0) return &ui.covers[which - TEXTURE_COVER0];
+    return &ui.buttons[which - TEXTURE_BUTTON0];
+}
+
 static void set_state(void)
 {
     xsdk_gpu_set_shaders(&ui.vertex, &ui.pixel);
     xsdk_built_shader_set_literals(&ui_vert);
     xsdk_built_shader_set_literals(&ui_frag);
     xsdk_gpu_set_vertex_constants(UI_VERT_PUSH, ui.to_clip, UI_VERT_PUSH_REGISTERS);
-    xsdk_gpu_set_texture(UI_FRAG_SAMPLER_0_0, ui.bound == TEXTURE_POSTER ? &ui.poster : &ui.icons, &ui.sampler);
+    xsdk_gpu_set_texture(UI_FRAG_SAMPLER_0_0, texture_of(ui.bound), &ui.sampler);
     xsdk_gpu_set_blend(&ui.blend);
     xsdk_gpu_set_depth_stencil(&ui.depth_stencil);
     xsdk_gpu_set_raster(&ui.raster);
@@ -355,4 +388,29 @@ void ui_poster(float alpha)
     use_texture(TEXTURE_POSTER);
     put_quad(x, y, x + (float)POSTER_WIDTH, y + (float)POSTER_HEIGHT, color, 0.0f, 0.0f, 1.0f, 1.0f,
         x + (float)POSTER_WIDTH * 0.5f, y + (float)POSTER_HEIGHT * 0.5f, 2000.0f, 2000.0f, 0.0f, 0.0f, 1.0f, 2.0f);
+}
+
+int ui_cover_count(void) { return COVER_COUNT; }
+const char *ui_cover_name(int i) { return (i >= 0 && i < COVER_COUNT) ? cover_names[i] : ""; }
+int ui_button_count(void) { return BUTTON_COUNT; }
+
+/* A picture as a rounded square: the same shader as the poster, with its corners rounded by the radius. */
+void ui_cover(int index, float x, float y, float size, float radius, float alpha)
+{
+    if (!ui.open || index < 0 || index >= COVER_COUNT)
+        return;
+    const float color[4] = { 1.0f, 1.0f, 1.0f, alpha };
+    use_texture(TEXTURE_COVER0 + index);
+    put_quad(x, y, x + size, y + size, color, 0.0f, 0.0f, 1.0f, 1.0f, x + size * 0.5f, y + size * 0.5f,
+        size * 0.5f, size * 0.5f, radius, 0.0f, 1.0f, 2.0f);
+}
+
+void ui_button(int index, float x, float y, float size, float alpha)
+{
+    if (!ui.open || index < 0 || index >= BUTTON_COUNT)
+        return;
+    const float color[4] = { 1.0f, 1.0f, 1.0f, alpha };
+    use_texture(TEXTURE_BUTTON0 + index);
+    put_quad(x, y, x + size, y + size, color, 0.0f, 0.0f, 1.0f, 1.0f, x + size * 0.5f, y + size * 0.5f,
+        size * 0.5f, size * 0.5f, 0.0f, 0.0f, 1.0f, 2.0f);
 }

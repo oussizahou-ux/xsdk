@@ -38,6 +38,7 @@ uint32_t player_position_seconds(void);
 PlayerInfo player_info(void);
 const char *player_error(void);   /* why the last open failed, or "" */
 bool player_track_ended(void);    /* the file is played out: the UI moves on */
+void player_restart_list(void);   /* back to the first track, and play it */
 
 /* Called by the audio thread: adds the music to left/right (n samples each), scaled by volume (0..1). */
 void player_mix(float *left, float *right, uint32_t n, float volume);

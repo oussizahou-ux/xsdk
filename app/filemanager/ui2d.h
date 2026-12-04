@@ -31,6 +31,14 @@ void ui_icon(int icon, float x, float y, float size, uint32_t argb);
 void ui_wallpaper(void);                  /* the dark gradient behind everything */
 void ui_poster(float alpha);              /* the start screen's picture, centred, full height */
 
+/* Pictures from the built-in table: album covers and the controller buttons. */
+enum { PIC_COVER0 = 0, PIC_BUTTON0 = 8 };    /* covers 0..7, buttons 0..9 (index within each group) */
+int ui_cover_count(void);
+const char *ui_cover_name(int index);
+int ui_button_count(void);
+void ui_cover(int index, float x, float y, float size, float radius, float alpha);
+void ui_button(int index, float x, float y, float size, float alpha);
+
 #ifdef __cplusplus
 }
 #endif

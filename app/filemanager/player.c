@@ -265,3 +265,11 @@ bool player_track_ended(void)
     pthread_mutex_unlock(&lock);
     return e;
 }
+
+void player_restart_list(void)
+{
+    pthread_mutex_lock(&lock);
+    index_ = 0;
+    pthread_mutex_unlock(&lock);
+    player_play();
+}
