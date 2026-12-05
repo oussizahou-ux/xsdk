@@ -1701,9 +1701,9 @@ static void draw_card_modern(void)
     if (frac > 1.0f) frac = 1.0f;
     ui_fill(bx, y + 62.0f, bar_w, 4.0f, 2.0f, 0x33FFFFFF);
     ui_fill(bx, y + 62.0f, bar_w * frac, 4.0f, 2.0f, 0xFF0A84FF);
-    ui_button(6, bx, y + 72.0f, 26.0f, 1.0f);                                  /* previous */
-    ui_button(player_paused() ? 4 : 1, bx + 34.0f, y + 70.0f, 30.0f, 1.0f);    /* play / pause */
-    ui_button(8, bx + 70.0f, y + 72.0f, 26.0f, 1.0f);                          /* next */
+    ui_button(8, bx, y + 72.0f, 26.0f, 1.0f);                                  /* previous: LB */
+    ui_button(1, bx + 34.0f, y + 70.0f, 30.0f, 1.0f);                          /* play / pause: A */
+    ui_button(9, bx + 70.0f, y + 72.0f, 26.0f, 1.0f);                          /* next: RB */
     ui_flush();
     text_at((int)bx, (int)y + 12, 1, COL_TEXT, inf.title);
     put((int)bx, (int)y + 34, COL_DIM, "%s", inf.artist);
@@ -1716,8 +1716,8 @@ static void draw_help_bar_modern(int y)
 {
     /* button, second button (-1 for none), the label */
     static const struct { int b1, b2, string; } items[6] = {
-        { 1, -1, S_HB_OPEN }, { 0, -1, S_HB_BACK }, { 4, -1, S_HB_MARK }, { 5, -1, S_HB_MENU },
-        { 7, 9, S_HB_LANG }, { 8, -1, S_HB_SETTINGS },
+        { 1, -1, S_HB_OPEN }, { 0, -1, S_HB_BACK }, { 2, -1, S_HB_MARK }, { 3, -1, S_HB_MENU },
+        { 8, 9, S_HB_LANG }, { 7, -1, S_HB_SETTINGS },
     };
     const float total_x = 640.0f;
     float widths[6];
