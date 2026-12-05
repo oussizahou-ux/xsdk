@@ -1723,8 +1723,13 @@ static void draw_help_bar_modern(int y)
     float widths[6];
     float sum = 0.0f;
     for (int i = 0; i < 6; i++) {
-        uint32_t tw, th;
-        xsdk_text_measure(T(items[i].string), 1, &tw, &th);
+        /* measured in the font that is drawn: an Arabic picture, the chosen font, or the built-in one */
+        const char *label = T(items[i].string);
+        int tw = 0;
+        const int ar = g_lang == LANG_AR ? ui_arabic_find(label) : -1;
+        if (ar >= 0) tw = ui_arabic_width(ar);
+        else if (g_font > 0) tw = ui_text_width(g_font - 1, label);
+        else { uint32_t bw, bh; xsdk_text_measure(label, 1, &bw, &bh); tw = (int)bw; }
         widths[i] = (items[i].b2 >= 0 ? 2.0f : 1.0f) * 30.0f + 8.0f + (float)tw + 26.0f;
         sum += widths[i];
     }
@@ -1811,7 +1816,7 @@ static void draw_frame_modern(void)
     } else if (g_clip.count) {
         put(MLIST_X + 2, 622, COL_DIM, g_clip.move ? T(S_CLIP_MOVE) : T(S_CLIP_COPY), g_clip.count);
     }
-    draw_help_bar_modern(663);
+    draw_help_bar_modern(673);          /* the middle of the bar */
     draw_now_playing(MLIST_X + 2, 118);
     draw_card_modern();
 

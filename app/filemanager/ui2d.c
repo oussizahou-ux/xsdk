@@ -142,10 +142,10 @@ static NTSTATUS make_textures(void)
         xsdk_gpu_invalidate(ui.flags[i].address, ui.flags[i].size_bytes);
     }
     for (int i = 0; i < BUTTON_COUNT; i++) {
-        st = xsdk_texture_create(&ui.buttons[i], XSDK_FORMAT_DXT1, BUTTON_SIDE, BUTTON_SIDE, 1, true);
+        st = xsdk_texture_create(&ui.buttons[i], XSDK_FORMAT_R8G8B8A8, BUTTON_SIDE, BUTTON_SIDE, 1, true);
         if (!NT_SUCCESS(st))
             return st;
-        xsdk_texture_upload(&ui.buttons[i], 0, button_data[i], (BUTTON_SIDE / 4) * 8);
+        xsdk_texture_upload(&ui.buttons[i], 0, button_data[i], BUTTON_SIDE * 4);
         xsdk_gpu_invalidate(ui.buttons[i].address, ui.buttons[i].size_bytes);
     }
 
@@ -487,7 +487,7 @@ void ui_button(int index, float x, float y, float size, float alpha)
     const float color[4] = { 1.0f, 1.0f, 1.0f, alpha };
     use_texture(TEXTURE_BUTTON0 + index);
     put_quad(x, y, x + size, y + size, color, 0.0f, 0.0f, 1.0f, 1.0f, x + size * 0.5f, y + size * 0.5f,
-        size * 0.5f, size * 0.5f, 0.0f, 0.0f, 1.0f, 2.0f);
+        size * 0.5f, size * 0.5f, 0.0f, 0.0f, 1.0f, 3.0f);      /* mode 3: the picture's own alpha */
 }
 
 void ui_background_clear(void)
