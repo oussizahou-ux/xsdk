@@ -24,6 +24,7 @@
 #include "fileops.h"
 #include "player.h"
 #include "music.h"
+#include "wallpaper.h"
 #ifndef UI_CLASSIC
 #include "ui2d.h"
 #endif
@@ -50,14 +51,16 @@ enum { LANG_EN, LANG_ES, LANG_TN, LANG_COUNT };
     X(S_DRIVES,     "Drives",                           "Unidades",                             "Les disques") \
     X(S_EMPTY,      "(empty)",                          "(vacío)",                              "(far8a)") \
     X(S_NOT_READY,  "Cannot open this drive or folder", "No se puede abrir esta unidad o carpeta", "Ma najjamch nefta7 el disque walla el dossier") \
-    X(S_HELP,       "A Open   B Back   X Mark   Y Menu   LB/RB Language   Back Exit", \
-                    "A Abrir   B Atrás   X Marcar   Y Menú   LB/RB Idioma   Back Salir", \
-                    "A Ofta7   B Raja3   X 3alem   Y Menu   LB/RB Lo8a   Back Khrouj") \
+    X(S_HELP,       "A Open   B Back   X Mark   Y Menu   LB/RB Language   Back Settings", \
+                    "A Abrir   B Atrás   X Marcar   Y Menú   LB/RB Idioma   Back Ajustes", \
+                    "A Ofta7   B Raja3   X 3alem   Y Menu   LB/RB Lo8a   Back Settings") \
     X(S_MENU,       "Menu",                             "Menú",                                 "Menu") \
     X(S_COPY,       "Copy",                             "Copiar",                               "Nse5 (copie)") \
     X(S_MOVE,       "Move (cut)",                       "Mover (cortar)",                       "Na9el (couper)") \
     X(S_PASTE,      "Paste here",                       "Pegar aquí",                           "7ot hné") \
     X(S_DELETE,     "Delete",                           "Eliminar",                             "Fassa5") \
+    X(S_SETTINGS,   "Settings",                         "Ajustes",                              "Les réglages") \
+    X(S_WALL,       "Change wallpaper",                 "Cambiar fondo",                        "Bdel el fond") \
     X(S_MAKEZIP,    "Create ZIP here",                  "Crear ZIP aquí",                       "Zipa hné") \
     X(S_UNZIP,      "Extract archive here",             "Extraer archivo aquí",                 "Fok el archive hné") \
     X(S_NEWDIR,     "New folder",                       "Nueva carpeta",                        "Dossier jdid") \
@@ -99,6 +102,10 @@ static const char *const g_text[S_COUNT][LANG_COUNT] = {
 
 static int g_lang = LANG_EN;
 static bool g_sound_on = true;
+static int g_icon_size = 1;                   /* 0 small, 1 normal, 2 large */
+static const int ICON_PX[3] = { 20, 24, 32 };
+static int g_set_cursor;
+enum { SET_LANG, SET_SOUND, SET_WALL, SET_ICONS, SET_CLOSE, SET_COUNT };
 #define T(id) (g_text[id][g_lang])
 
 /* ------------------------------------------------------------ drawing */
@@ -344,8 +351,11 @@ static void config_load(void)
             g_lang = LANG_ES;
         return;
     }
-    int lang = 0, sound = 1;
-    if (fscanf(f, "lang=%d sound=%d", &lang, &sound) == 2) {
+    int lang = 0, sound = 1, icons = 1;
+    const int got = fscanf(f, "lang=%d sound=%d icon=%d", &lang, &sound, &icons);
+    if (got >= 2) {
+        if (got == 3 && icons >= 0 && icons < 3)
+            g_icon_size = icons;
         if (lang >= 0 && lang < LANG_COUNT)
             g_lang = lang;
         g_sound_on = sound != 0;
@@ -358,7 +368,7 @@ static void config_save(void)
     FILE *f = fopen(CONFIG_PATH, "w");
     if (!f)
         return;
-    fprintf(f, "lang=%d sound=%d\n", g_lang, g_sound_on ? 1 : 0);
+    fprintf(f, "lang=%d sound=%d icon=%d\n", g_lang, g_sound_on ? 1 : 0, g_icon_size);
     fclose(f);
 }
 
@@ -698,14 +708,14 @@ static Pad read_pad(void)
 
 /* ------------------------------------------------------------ modes */
 
-typedef enum { MODE_BROWSE, MODE_MENU, MODE_CONFIRM, MODE_BUSY, MODE_PASSWORD } Mode;
+typedef enum { MODE_BROWSE, MODE_MENU, MODE_CONFIRM, MODE_BUSY, MODE_PASSWORD, MODE_PICK_WALL, MODE_SETTINGS } Mode;
 
 typedef enum {
-    M_COPY, M_MOVE, M_PASTE, M_DELETE, M_UNZIP, M_MAKEZIP, M_NEWDIR, M_MARKALL, M_UNMARK, M_LANG, M_SOUND, M_EXIT, M_CLOSE, M_COUNT
+    M_COPY, M_MOVE, M_PASTE, M_DELETE, M_UNZIP, M_MAKEZIP, M_WALL, M_NEWDIR, M_MARKALL, M_UNMARK, M_LANG, M_SOUND, M_CLOSE, M_COUNT
 } MenuItem;
 
 static const int g_menu_text[M_COUNT] = {
-    S_COPY, S_MOVE, S_PASTE, S_DELETE, S_UNZIP, S_MAKEZIP, S_NEWDIR, S_MARKALL, S_UNMARK, S_LANG, S_SOUND_ON, S_EXIT, S_CLOSE
+    S_COPY, S_MOVE, S_PASTE, S_DELETE, S_UNZIP, S_MAKEZIP, S_WALL, S_NEWDIR, S_MARKALL, S_UNMARK, S_LANG, S_SOUND_ON, S_CLOSE
 };
 
 static Mode g_mode = MODE_BROWSE;
@@ -741,6 +751,8 @@ static void start_job_or_error(JobKind kind, char (*items)[FO_PATH], int count, 
         sfx(SFX_ERROR);
     }
 }
+
+static void pick_load(const char *path);
 
 static void menu_run(MenuItem m)
 {
@@ -830,6 +842,10 @@ static void menu_run(MenuItem m)
         }
         break;
     }
+    case M_WALL:
+        pick_load(g_b.path[0] ? g_b.path : "hdd:/");
+        g_mode = MODE_PICK_WALL;
+        break;
     case M_NEWDIR: {
         if (g_b.path[0] == 0) {
             set_status(COL_ERR, "%s", T(S_ROOT_NO));
@@ -871,9 +887,6 @@ static void menu_run(MenuItem m)
         if (g_sound_on)
             sfx(SFX_SELECT);
         break;
-    case M_EXIT:
-        g_quit = true;
-        break;
     case M_CLOSE:
     case M_COUNT:
         break;
@@ -905,6 +918,193 @@ static char g_pw_hint[128];               /* why we ask: "protected" or "wrong p
 #ifndef UI_CLASSIC
 static void glass_panel(float x, float y, float w, float h, float r);
 #endif
+
+/* ------------------------------------------------------------ wallpaper picker */
+
+#define WALL_CFG "game:/FILES_oussi_wall.txt"
+static Browser g_pick;
+static char g_wall_path[FO_PATH];
+
+static bool is_image(const char *name)
+{
+    const size_t l = strlen(name);
+    return (l > 4 && (!strcasecmp(name + l - 4, ".png") || !strcasecmp(name + l - 4, ".gif")));
+}
+
+/* Keeps the folders and the PNG and GIF files only. */
+static void pick_filter(Browser *b)
+{
+    int k = 0;
+    for (int i = 0; i < b->count; i++) {
+        if (b->list[i].is_dir || is_image(b->list[i].name)) {
+            b->list[k] = b->list[i];
+            b->marked[k] = 0;
+            k++;
+        }
+    }
+    b->count = k;
+    if (b->cursor >= k) b->cursor = k ? k - 1 : 0;
+    b->top = 0;
+}
+
+static void pick_load(const char *path)
+{
+    if (!browser_load(&g_pick, path))
+        return;
+    pick_filter(&g_pick);
+}
+
+static void wallpaper_save_path(const char *path)
+{
+    FILE *f = fopen(WALL_CFG, "w");
+    if (!f) return;
+    fprintf(f, "%s\n", path);
+    fclose(f);
+}
+
+/* Decodes the picture and makes it the background. False, with the reason in the status line. */
+static bool wallpaper_apply(const char *path)
+{
+    static uint16_t px[WALL_W * WALL_H];
+    int rc = wallpaper_decode_file(path, px);
+    if (rc) {
+        set_status(COL_ERR, "%s", wallpaper_error_text(rc));
+        sfx(SFX_ERROR);
+        return false;
+    }
+#ifndef UI_CLASSIC
+    if (g_modern && !ui_background_set(px, WALL_W, WALL_H)) {
+        set_status(COL_ERR, "%s", T(S_FAILED));
+        sfx(SFX_ERROR);
+        return false;
+    }
+#endif
+    snprintf(g_wall_path, sizeof g_wall_path, "%s", path);
+    wallpaper_save_path(path);
+    set_status(COL_MARK, "%s", T(S_DONE));
+    sfx(SFX_DONE);
+    return true;
+}
+
+static void pick_update(const Pad *p)
+{
+    if (p->pressed & PAD_UP && g_pick.count) {
+        g_pick.cursor = g_pick.cursor > 0 ? g_pick.cursor - 1 : g_pick.count - 1;
+        sfx(SFX_MOVE);
+    }
+    if (p->pressed & PAD_DOWN && g_pick.count) {
+        g_pick.cursor = g_pick.cursor + 1 < g_pick.count ? g_pick.cursor + 1 : 0;
+        sfx(SFX_MOVE);
+    }
+    if (p->pressed & PAD_A && g_pick.count) {
+        const FoEntry *e = &g_pick.list[g_pick.cursor];
+        if (e->is_dir) {
+            char next[FO_PATH];
+            if (g_pick.path[0] == 0) snprintf(next, sizeof next, "%s/", e->name);
+            else fo_join(next, sizeof next, g_pick.path, e->name);
+            pick_load(next);
+            sfx(SFX_SELECT);
+        } else {
+            char full[FO_PATH];
+            if (fo_join(full, sizeof full, g_pick.path, e->name) == FO_OK && wallpaper_apply(full))
+                g_mode = MODE_BROWSE;
+        }
+    }
+    if (p->pressed & PAD_B) {
+        if (g_pick.path[0]) {
+            char up[FO_PATH];
+            parent_of(g_pick.path, up, sizeof up);
+            pick_load(up);
+            sfx(SFX_BACK);
+        } else {
+            g_mode = MODE_BROWSE;
+        }
+    }
+    if (p->pressed & (PAD_Y | PAD_BACK)) {
+        g_mode = MODE_BROWSE;
+        sfx(SFX_BACK);
+    }
+}
+
+static const char *settings_label(int item, char *buf, size_t cap)
+{
+    static const char *const sizes_en[3] = { "Small", "Normal", "Large" };
+    static const char *const sizes_es[3] = { "Pequeño", "Normal", "Grande" };
+    static const char *const sizes_tn[3] = { "Sghir", "3ادي", "Kbir" };
+    const char *size = g_lang == LANG_ES ? sizes_es[g_icon_size] : g_lang == LANG_TN ? sizes_tn[g_icon_size] : sizes_en[g_icon_size];
+    switch (item) {
+    case SET_LANG: snprintf(buf, cap, "%s", T(S_LANG)); break;
+    case SET_SOUND: snprintf(buf, cap, "%s", g_sound_on ? T(S_SOUND_ON) : T(S_SOUND_OFF)); break;
+    case SET_WALL: snprintf(buf, cap, "%s", T(S_WALL)); break;
+    case SET_ICONS: snprintf(buf, cap, "%s: %s", g_lang == LANG_ES ? "Iconos" : g_lang == LANG_TN ? "Lwan" : "Icons", size); break;
+    default: snprintf(buf, cap, "%s", T(S_CLOSE)); break;
+    }
+    return buf;
+}
+
+static void settings_update(const Pad *p)
+{
+    if (p->pressed & PAD_UP) { g_set_cursor = g_set_cursor > 0 ? g_set_cursor - 1 : SET_COUNT - 1; sfx(SFX_MOVE); }
+    if (p->pressed & PAD_DOWN) { g_set_cursor = g_set_cursor + 1 < SET_COUNT ? g_set_cursor + 1 : 0; sfx(SFX_MOVE); }
+    if (p->pressed & (PAD_LEFT | PAD_RIGHT | PAD_A)) {
+        const int dir = (p->pressed & PAD_LEFT) ? -1 : 1;
+        switch (g_set_cursor) {
+        case SET_LANG: lang_step(dir); break;
+        case SET_SOUND: g_sound_on = !g_sound_on; config_save(); break;
+        case SET_WALL:
+            if (p->pressed & PAD_A) {
+                pick_load(g_b.path[0] ? g_b.path : "hdd:/");
+                g_mode = MODE_PICK_WALL;
+                return;
+            }
+            break;
+        case SET_ICONS: g_icon_size = (g_icon_size + dir + 3) % 3; config_save(); break;
+        default:
+            if (p->pressed & PAD_A) { g_mode = MODE_BROWSE; return; }
+            break;
+        }
+        sfx(SFX_SELECT);
+    }
+    if (p->pressed & PAD_B) { g_mode = MODE_BROWSE; sfx(SFX_BACK); }
+}
+
+static void draw_settings(void)
+{
+    const int x = 300, y = 170;
+#ifndef UI_CLASSIC
+    if (g_modern) {
+        glass_panel((float)x - 20.0f, (float)y - 60.0f, 680.0f, 400.0f, 26.0f);
+        ui_flush();
+    } else
+#endif
+    {
+        const Panel p = { x - 20, y - 60, 64, 22 };
+        panel_draw(&p);
+    }
+    put(x, y - 36, COL_TITLE, "%s", T(S_SETTINGS));
+    for (int i = 0; i < SET_COUNT; i++) {
+        char label[160];
+        const uint32_t c = i == g_set_cursor ? COL_TITLE : COL_TEXT;
+        if (i == g_set_cursor) put(x - 6, y + i * 40, COL_TITLE, ">");
+        put(x + 24, y + i * 40, c, "%s", settings_label(i, label, sizeof label));
+    }
+    put(x, SCREEN_H - 62, COL_DIM, "A / Left / Right change   B back");
+}
+
+static void draw_pick(void)
+{
+    const int x = 60, y = 150;
+    put(x, y - 40, COL_TITLE, "%s", T(S_WALL));
+    put(x, y - 18, COL_DIM, "%s", g_pick.path[0] ? g_pick.path : T(S_DRIVES));
+    if (g_pick.count == 0)
+        put(x, y, COL_DIM, "%s", T(S_EMPTY));
+    for (int i = 0; i < g_pick.count && i < 20; i++) {
+        const FoEntry *e = &g_pick.list[i];
+        const uint32_t c = i == g_pick.cursor ? COL_TITLE : (e->is_dir ? COL_DIR : COL_TEXT);
+        put(x, y + i * CELL_H, c, "%s %s%s", i == g_pick.cursor ? ">" : " ", e->name, e->is_dir ? "/" : "");
+    }
+    put(x, SCREEN_H - 62, COL_DIM, "A choose   B back   Y close");
+}
 
 static void kb_open(const char *archive, const char *dest, int wrong)
 {
@@ -1107,8 +1307,11 @@ static void update(const Pad *p0)
             g_menu_cursor = 0;
             sfx(SFX_SELECT);
         }
-        if (p->pressed & PAD_BACK)
-            g_quit = true;
+        if (p->pressed & PAD_BACK) {
+            g_mode = MODE_SETTINGS;
+            g_set_cursor = 0;
+            sfx(SFX_SELECT);
+        }
         break;
 
     case MODE_MENU:
@@ -1144,6 +1347,14 @@ static void update(const Pad *p0)
 
     case MODE_PASSWORD:
         update_password(p);
+        break;
+
+    case MODE_PICK_WALL:
+        pick_update(p);
+        break;
+
+    case MODE_SETTINGS:
+        settings_update(p);
         break;
 
     case MODE_BUSY:
@@ -1280,10 +1491,10 @@ enum { MROW_H = 34, MLIST_Y = 140, MLIST_X = 60, MLIST_W = 1160, MPILL_R = 15 };
 static const uint32_t C_PILL = 0x4D0A84FF, C_PILL_EDGE = 0xFF78E1FF, C_PILL_GLOW = 0x703CC8FF;
 static const uint32_t C_GLASS = 0xD81B2233, C_GLASS_TINT = 0x14FFFFFF, C_GLASS_EDGE = 0x66FFFFFF, C_SHADOW = 0x78000000;
 
-static const int g_menu_icon[M_COUNT] = { ICON_COPY, ICON_MOVE, ICON_PASTE, ICON_TRASH, ICON_ZIP, ICON_ZIP, ICON_NEWFOLDER,
-    ICON_ALL, ICON_CLEAR, ICON_GLOBE, ICON_SOUND, ICON_EXIT, ICON_CLOSE };
-static const uint32_t g_menu_icon_color[M_COUNT] = { 0xFF5AAAFF, 0xFF5AAAFF, 0xFFFFD60A, 0xFFFF6961, 0xFF30D158, 0xFF30D158,
-    0xFF64D2FF, 0xFF30D158, 0xFFFF9F0A, 0xFF5AAAFF, 0xFFBF5AF2, 0xFFFF6961, 0xFF8E96A3 };
+static const int g_menu_icon[M_COUNT] = { ICON_COPY, ICON_MOVE, ICON_PASTE, ICON_TRASH, ICON_ZIP, ICON_ZIP, ICON_FILE, ICON_NEWFOLDER,
+    ICON_ALL, ICON_CLEAR, ICON_GLOBE, ICON_SOUND, ICON_CLOSE };
+static const uint32_t g_menu_icon_color[M_COUNT] = { 0xFF5AAAFF, 0xFF5AAAFF, 0xFFFFD60A, 0xFFFF6961, 0xFF30D158, 0xFF30D158, 0xFFBF5AF2,
+    0xFF64D2FF, 0xFF30D158, 0xFFFF9F0A, 0xFF5AAAFF, 0xFFBF5AF2, 0xFF8E96A3 };
 
 static void selection_pill(float x, float y, float w, float h, float r)
 {
@@ -1373,7 +1584,10 @@ static void draw_frame_modern(void)
     const Browser *b = &g_b;
 
     /* ---- shapes under the first text: wallpaper, divider, the list's pills and icons, the help bar */
-    ui_wallpaper();
+    if (ui_has_background())
+        ui_background();
+    else
+        ui_wallpaper();
     ui_fill(MLIST_X, 124, MLIST_W, 1, 0, 0x26FFFFFF);
     for (int row = 0; row < g_list_rows; row++) {
         int i = b->top + row;
@@ -1388,7 +1602,7 @@ static void draw_frame_modern(void)
             selection_pill(MLIST_X - 8, y, MLIST_W + 16, ph, MPILL_R);
         int icon = b->marked[i] ? ICON_ALL : (e->is_dir ? ICON_FOLDER : ICON_FILE);
         uint32_t color = b->marked[i] ? 0xFF30D158 : (e->is_dir ? 0xFF64D2FF : 0xFFDCE1EA);
-        ui_icon(icon, MLIST_X + 6, y + (ph - 24.0f) / 2.0f, 24.0f, color);
+        ui_icon(icon, MLIST_X + 6, y + (ph - (float)ICON_PX[g_icon_size]) / 2.0f, (float)ICON_PX[g_icon_size], color);
     }
     ui_fill(MLIST_X, 650, MLIST_W, 46, 23, 0x40141A26);
     ui_ring(MLIST_X, 650, MLIST_W, 46, 23, 1.5f, 0x38FFFFFF);
@@ -1440,7 +1654,7 @@ static void draw_frame_modern(void)
             float yy = y + 78 + (float)(i * MROW_H);
             if (i == g_menu_cursor)
                 selection_pill(x + 18, yy - 2, w - 36, 32, 16);
-            ui_icon(g_menu_icon[i], x + 36, yy + 1, 24, g_menu_icon_color[i]);
+            ui_icon(g_menu_icon[i], x + 36, yy + 1, (float)ICON_PX[g_icon_size], g_menu_icon_color[i]);
         }
         ui_flush();
         put_centered(x + w / 2, (int)y + 28, COL_TITLE, T(S_MENU));
@@ -1450,6 +1664,10 @@ static void draw_frame_modern(void)
         }
     } else if (g_mode == MODE_PASSWORD) {
         draw_password_panel();
+    } else if (g_mode == MODE_PICK_WALL) {
+        draw_pick();
+    } else if (g_mode == MODE_SETTINGS) {
+        draw_settings();
     } else if (g_mode == MODE_CONFIRM) {
         char msg[200];
         snprintf(msg, sizeof msg, T(S_CONFIRM), g_pending_delete);
@@ -1530,7 +1748,11 @@ static void draw_frame(void)
     if (m)
         put(SCREEN_W - 200, 56, COL_MARK, T(S_MARKED), m);
     draw_list();
-    if (g_mode == MODE_PASSWORD)
+    if (g_mode == MODE_PICK_WALL)
+        draw_pick();
+    else if (g_mode == MODE_SETTINGS)
+        draw_settings();
+    else if (g_mode == MODE_PASSWORD)
         draw_password_panel();
     else if (g_mode == MODE_MENU)
         draw_menu();
@@ -1584,6 +1806,24 @@ int main(void)
 
     audio_start();
     player_init();
+    {
+        char saved[FO_PATH] = "";
+        FILE *cf = fopen(WALL_CFG, "r");
+        if (cf) {
+            if (fgets(saved, sizeof saved, cf)) {
+                size_t l = strlen(saved);
+                while (l && (saved[l - 1] == 10 || saved[l - 1] == 13)) saved[--l] = 0;
+            }
+            fclose(cf);
+        }
+#ifndef UI_CLASSIC
+        if (saved[0] && g_modern) {
+            static uint16_t bgpx[WALL_W * WALL_H];
+            if (wallpaper_decode_file(saved, bgpx) == 0)
+                ui_background_set(bgpx, WALL_W, WALL_H);
+        }
+#endif
+    }
     {
         char mdir[MUSIC_PATH];
         if (music_find(mdir, sizeof mdir) && music_load(mdir) > 0 && player_play()) {

@@ -33,7 +33,8 @@ enum {
     TEXTURE_ICONS = 0,
     TEXTURE_POSTER = 1,
     TEXTURE_COVER0 = 2,
-    TEXTURE_BUTTON0 = 2 + COVER_COUNT
+    TEXTURE_BUTTON0 = 2 + COVER_COUNT,
+    TEXTURE_BACKGROUND = TEXTURE_BUTTON0 + 10
 };
 
 static const uint32_t quad_indices[INDICES_PER_QUAD] = { 0, 1, 2, 2, 1, 3 };
@@ -52,6 +53,8 @@ typedef struct {
     XsdkTexture icons;
     XsdkTexture poster;
     XsdkTexture covers[COVER_COUNT];
+    XsdkTexture background;
+    bool has_background;
     XsdkTexture buttons[BUTTON_COUNT];
     XsdkSamplerState sampler;
     XsdkShader vertex;
@@ -155,6 +158,8 @@ static void release(void)
 {
     if (ui.ring)
         xsdk_gpu_free(ui.ring);
+    if (ui.has_background)
+        xsdk_texture_free(&ui.background);
     xsdk_shader_free(&ui.pixel);
     xsdk_shader_free(&ui.vertex);
     for (int i = 0; i < COVER_COUNT; i++)
@@ -216,6 +221,7 @@ static const XsdkTexture *texture_of(int which)
 {
     if (which == TEXTURE_ICONS) return &ui.icons;
     if (which == TEXTURE_POSTER) return &ui.poster;
+    if (which == TEXTURE_BACKGROUND) return &ui.background;
     if (which >= TEXTURE_COVER0 && which < TEXTURE_BUTTON0) return &ui.covers[which - TEXTURE_COVER0];
     return &ui.buttons[which - TEXTURE_BUTTON0];
 }
@@ -413,4 +419,45 @@ void ui_button(int index, float x, float y, float size, float alpha)
     use_texture(TEXTURE_BUTTON0 + index);
     put_quad(x, y, x + size, y + size, color, 0.0f, 0.0f, 1.0f, 1.0f, x + size * 0.5f, y + size * 0.5f,
         size * 0.5f, size * 0.5f, 0.0f, 0.0f, 1.0f, 2.0f);
+}
+
+bool ui_background_set(const uint16_t *pixels, uint32_t width, uint32_t height)
+{
+    if (!ui.open || !pixels || !width || !height)
+        return false;
+    if (ui.has_background) {
+        ui_background_clear();
+    }
+    NTSTATUS st = xsdk_texture_create(&ui.background, XSDK_FORMAT_R5G6B5, width, height, 1, true);
+    if (!NT_SUCCESS(st)) {
+        xsdk_log_write("ui: background texture failed: 0x%08X", (unsigned)st);
+        return false;
+    }
+    xsdk_texture_upload(&ui.background, 0, pixels, width * 2);
+    xsdk_gpu_invalidate(ui.background.address, ui.background.size_bytes);
+    ui.has_background = true;
+    return true;
+}
+
+void ui_background_clear(void)
+{
+    if (ui.has_background) {
+        xsdk_texture_free(&ui.background);
+        ui.has_background = false;
+    }
+}
+
+bool ui_has_background(void)
+{
+    return ui.has_background;
+}
+
+/* The picture over the whole screen. Drawn first, so everything else lies over it. */
+void ui_background(void)
+{
+    if (!ui.open || !ui.has_background)
+        return;
+    const float color[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+    use_texture(TEXTURE_BACKGROUND);
+    put_quad(0.0f, 0.0f, 1280.0f, 720.0f, color, 0.0f, 0.0f, 1.0f, 1.0f, 640.0f, 360.0f, 640.0f, 360.0f, 0.0f, 0.0f, 1.0f, 2.0f);
 }

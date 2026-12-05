@@ -6,7 +6,7 @@ project(FILES_oussi C)
 
 option(UI_CLASSIC "The text-only look: no shaders, no pictures" OFF)
 
-add_executable(FILES_oussi main.c fileops.c zipcore.c lzma.c sevenzip.c zipwrite.c crypto.c player.c music.c)
+add_executable(FILES_oussi main.c fileops.c zipcore.c lzma.c sevenzip.c zipwrite.c crypto.c player.c music.c wallpaper.c png.c gif.c picture.c)
 target_compile_definitions(FILES_oussi PRIVATE PLAYER_XSDK)
 set_target_properties(FILES_oussi PROPERTIES C_STANDARD 17 C_EXTENSIONS ON)
 target_compile_options(FILES_oussi PRIVATE -Wall -Wextra -Wno-error)

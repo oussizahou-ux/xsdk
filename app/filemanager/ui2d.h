@@ -29,7 +29,13 @@ void ui_ring(float x, float y, float w, float h, float radius, float width, uint
 void ui_soft(float x, float y, float w, float h, float radius, float soft, uint32_t argb);
 void ui_icon(int icon, float x, float y, float size, uint32_t argb);
 void ui_wallpaper(void);                  /* the dark gradient behind everything */
-void ui_poster(float alpha);              /* the start screen's picture, centred, full height */
+void ui_poster(float alpha);
+
+/* A background picture (RGB565, any size) stretched over the whole screen. NULL clears it. */
+bool ui_background_set(const uint16_t *pixels, uint32_t width, uint32_t height);
+void ui_background_clear(void);
+bool ui_has_background(void);
+void ui_background(void);              /* the start screen's picture, centred, full height */
 
 /* Pictures from the built-in table: album covers and the controller buttons. */
 enum { PIC_COVER0 = 0, PIC_BUTTON0 = 8 };    /* covers 0..7, buttons 0..9 (index within each group) */
