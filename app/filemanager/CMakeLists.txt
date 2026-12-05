@@ -6,15 +6,31 @@ project(FILES_oussi C)
 
 option(UI_CLASSIC "The text-only look: no shaders, no pictures" OFF)
 
-add_executable(FILES_oussi main.c fileops.c zipcore.c lzma.c sevenzip.c zipwrite.c crypto.c player.c music.c wallpaper.c png.c gif.c picture.c)
-target_compile_definitions(FILES_oussi PRIVATE PLAYER_XSDK)
+set(CORE_SOURCES
+    main.c
+    fileops.c
+    zipcore.c
+    zipwrite.c
+    lzma.c
+    sevenzip.c
+    crypto.c
+    player.c
+    music.c
+    wallpaper.c
+    png.c
+    gif.c
+    picture.c)
+
+add_executable(FILES_oussi ${CORE_SOURCES})
 set_target_properties(FILES_oussi PROPERTIES C_STANDARD 17 C_EXTENSIONS ON)
 target_compile_options(FILES_oussi PRIVATE -Wall -Wextra -Wno-error)
+target_compile_definitions(FILES_oussi PRIVATE PLAYER_XSDK)
+
 if(UI_CLASSIC)
 	target_compile_definitions(FILES_oussi PRIVATE UI_CLASSIC)
 	set(XEX_NAME "FILES oussi classic")
 else()
-	# Writes FILES_oussi_shaders.h, with ui_vert and ui_frag.
+	# The glass look: the drawing module and its shaders (writes FILES_oussi_shaders.h, with ui_vert and ui_frag).
 	target_sources(FILES_oussi PRIVATE ui2d.c)
 	xsdk_add_shaders(FILES_oussi ui.vert ui.frag)
 	set(XEX_NAME "FILES oussi")

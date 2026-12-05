@@ -14,6 +14,11 @@ extern "C" {
 
 /* Decodes the first frame of a PNG or GIF file into out (WALL_W*WALL_H RGB565). 0 on success, else an error code. */
 int wallpaper_decode_file(const char *path, uint16_t *out);
+/* One frame of a picture: 640x360 RGB565, and how long it stays (0 for a still picture). */
+typedef struct { uint16_t *px; uint32_t delay_ms; } WallFrame;
+/* Reads a PNG (one frame) or a GIF (up to max frames, spread over the whole animation). Returns the frame count, or an error. */
+int wallpaper_decode_anim(const char *path, WallFrame *frames, int max);
+void wallpaper_free_frames(WallFrame *frames, int count);
 /* A short text for an error code, for the status line. */
 const char *wallpaper_error_text(int code);
 

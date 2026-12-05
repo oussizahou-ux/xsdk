@@ -62,3 +62,91 @@ int wallpaper_decode_file(const char *path, uint16_t *out)
     free(rgba);
     return 0;
 }
+
+/* ------------------------------------------------------------ animated pictures */
+
+typedef struct {
+    uint16_t *px;
+    uint32_t delay_ms;
+} AnimCollect;
+
+static int count_frame(void *c, const uint8_t *rgba, uint32_t fw, uint32_t fh, uint16_t d, uint32_t i)
+{
+    (void)rgba; (void)fw; (void)fh; (void)d; (void)i;
+    (*(uint32_t *)c)++;
+    return 0;
+}
+
+typedef struct {
+    WallFrame *out;
+    int max;
+    uint32_t step, index, kept;
+    uint32_t pending_delay;
+} Keep;
+
+static int keep_frame(void *c, const uint8_t *rgba, uint32_t fw, uint32_t fh, uint16_t d, uint32_t i)
+{
+    Keep *k = (Keep *)c;
+    k->pending_delay += d;
+    if (i % k->step == 0 && (int)k->kept < k->max) {
+        uint16_t *px = (uint16_t *)malloc(WALL_W * WALL_H * 2);
+        if (!px) return 1;
+        picture_to_rgb565(rgba, fw, fh, px, WALL_W, WALL_H);
+        k->out[k->kept].px = px;
+        k->out[k->kept].delay_ms = k->pending_delay ? k->pending_delay : 100;
+        k->kept++;
+        k->pending_delay = 0;
+    }
+    return 0;
+}
+
+void wallpaper_free_frames(WallFrame *frames, int count)
+{
+    for (int i = 0; i < count; i++)
+        free(frames[i].px);
+}
+
+/* Reads a PNG (one frame) or a GIF (up to max frames, evenly spread over the animation) into frames.
+ * Returns the number of frames, or a negative error code. */
+int wallpaper_decode_anim(const char *path, WallFrame *frames, int max)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return WALL_ERR_OPEN;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (n <= 0) { fclose(f); return WALL_ERR_OPEN; }
+    uint8_t *data = (uint8_t *)malloc((size_t)n);
+    if (!data) { fclose(f); return WALL_ERR_NOMEM; }
+    if (fread(data, 1, (size_t)n, f) != (size_t)n) { free(data); fclose(f); return WALL_ERR_OPEN; }
+    fclose(f);
+    int count = 0;
+    if (n >= 8 && !memcmp(data, "\x89PNG\r\n\x1a\n", 8)) {
+        static uint16_t tmp[1];
+        (void)tmp;
+        uint8_t *rgba = NULL;
+        uint32_t pw = 0, ph = 0;
+        int rc = png_decode(data, (size_t)n, &rgba, &pw, &ph);
+        free(data);
+        if (rc) return WALL_PNG + rc;
+        frames[0].px = (uint16_t *)malloc(WALL_W * WALL_H * 2);
+        if (!frames[0].px) { free(rgba); return WALL_ERR_NOMEM; }
+        picture_to_rgb565(rgba, pw, ph, frames[0].px, WALL_W, WALL_H);
+        frames[0].delay_ms = 0;
+        free(rgba);
+        return 1;
+    }
+    if (!(n >= 6 && !memcmp(data, "GIF8", 4))) {
+        free(data);
+        return WALL_ERR_DAMAGED;
+    }
+    uint32_t total = 0, gw = 0, gh = 0;
+    int rc = gif_stream(data, (size_t)n, count_frame, &total, &gw, &gh);
+    if (rc || total == 0) { free(data); return rc ? WALL_GIF + rc : WALL_ERR_DAMAGED; }
+    Keep k = { frames, max < 1 ? 1 : max, total > (uint32_t)max ? (total + (uint32_t)max - 1) / (uint32_t)max : 1, 0, 0, 0 };
+    rc = gif_stream(data, (size_t)n, keep_frame, &k, &gw, &gh);
+    free(data);
+    if (rc) { wallpaper_free_frames(frames, (int)k.kept); return WALL_GIF + rc; }
+    count = (int)k.kept;
+    return count;
+}

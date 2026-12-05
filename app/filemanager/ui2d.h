@@ -33,7 +33,24 @@ void ui_poster(float alpha);
 
 /* A background picture (RGB565, any size) stretched over the whole screen. NULL clears it. */
 bool ui_background_set(const uint16_t *pixels, uint32_t width, uint32_t height);
+/* Several frames for an animated background, each for its delay in ms. */
+bool ui_background_frames(const uint16_t *const *pixels, const uint32_t *delays, int count, uint32_t width, uint32_t height);
+/* Moves the animation on by ms milliseconds (call once per frame). */
+void ui_background_tick(uint32_t ms);
+int ui_background_frame_index(void);
 void ui_background_clear(void);
+void ui_wallpaper_palette(int palette);   /* the colours of the default background: 0..3 */
+
+/* Text in one of the three built-in fonts (0 sans, 1 mono, 2 serif), Latin-1 only. */
+int ui_font_count(void);
+int ui_text_width(int font, const char *utf8);
+void ui_text(int font, float x, float y, uint32_t argb, const char *utf8);
+/* A flag of a language: 0 Tunisia, 1 Algeria, 2 United Kingdom, 3 France, 4 Spain. */
+void ui_flag(int index, float x, float y, float w, float h);
+/* Arabic text drawn from the picture table: find by the exact string, then draw. -1 when not there. */
+int ui_arabic_find(const char *s);
+int ui_arabic_width(int index);
+void ui_arabic(int index, float x, float y, uint32_t argb);
 bool ui_has_background(void);
 void ui_background(void);              /* the start screen's picture, centred, full height */
 

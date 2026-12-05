@@ -15,11 +15,17 @@
 
 #include "FILES_oussi_shaders.h"
 #include "buttons_data.h"
+#include "font_mono.h"
+#include "font_sans.h"
+#include "font_serif.h"
+#include "flags_data.h"
+#include "arabic_data.h"
 #include "covers_data.h"
 #include "icons_data.h"
 #include "poster_data.h"
 
 enum {
+    BG_MAX = 40,            /* the most frames of an animated background */
     /* A corner: position (2), colour (4), texture coordinate (2), local position and half size (4), parameters (4). */
     CORNER_FLOATS = 16,
     STRIDE_BYTES = CORNER_FLOATS * 4,
@@ -34,7 +40,10 @@ enum {
     TEXTURE_POSTER = 1,
     TEXTURE_COVER0 = 2,
     TEXTURE_BUTTON0 = 2 + COVER_COUNT,
-    TEXTURE_BACKGROUND = TEXTURE_BUTTON0 + 10
+    TEXTURE_BACKGROUND = TEXTURE_BUTTON0 + 10,
+    TEXTURE_FONT0 = TEXTURE_BACKGROUND + 1,
+    TEXTURE_FLAG0 = TEXTURE_FONT0 + 3,
+    TEXTURE_ARABIC = TEXTURE_FLAG0 + FLAG_COUNT
 };
 
 static const uint32_t quad_indices[INDICES_PER_QUAD] = { 0, 1, 2, 2, 1, 3 };
@@ -53,8 +62,13 @@ typedef struct {
     XsdkTexture icons;
     XsdkTexture poster;
     XsdkTexture covers[COVER_COUNT];
-    XsdkTexture background;
-    bool has_background;
+    XsdkTexture bg[BG_MAX];
+    uint32_t bg_delay[BG_MAX];
+    int bg_count, bg_cur;
+    uint32_t bg_acc;
+    XsdkTexture fonts[3];
+    XsdkTexture flags[FLAG_COUNT];
+    XsdkTexture arabic;
     XsdkTexture buttons[BUTTON_COUNT];
     XsdkSamplerState sampler;
     XsdkShader vertex;
@@ -96,12 +110,36 @@ static NTSTATUS make_textures(void)
     xsdk_texture_upload(&ui.poster, 0, poster_dxt1, POSTER_ROW_BYTES);
     xsdk_gpu_invalidate(ui.poster.address, ui.poster.size_bytes);
 
+    {
+        const uint8_t *atlas[3] = { font_sans_atlas, font_mono_atlas, font_serif_atlas };
+        const uint32_t aw[3] = { FONT_SANS_W, FONT_MONO_W, FONT_SERIF_W };
+        const uint32_t ah[3] = { FONT_SANS_H_PX, FONT_MONO_H_PX, FONT_SERIF_H_PX };
+        for (int i = 0; i < 3; i++) {
+            st = xsdk_texture_create(&ui.fonts[i], XSDK_FORMAT_R8, aw[i], ah[i], 1, true);
+            if (!NT_SUCCESS(st))
+                return st;
+            xsdk_texture_upload(&ui.fonts[i], 0, atlas[i], aw[i]);
+            xsdk_gpu_invalidate(ui.fonts[i].address, ui.fonts[i].size_bytes);
+        }
+    }
     for (int i = 0; i < COVER_COUNT; i++) {
         st = xsdk_texture_create(&ui.covers[i], XSDK_FORMAT_DXT1, COVER_SIDE, COVER_SIDE, 1, true);
         if (!NT_SUCCESS(st))
             return st;
         xsdk_texture_upload(&ui.covers[i], 0, cover_data[i], (COVER_SIDE / 4) * 8);
         xsdk_gpu_invalidate(ui.covers[i].address, ui.covers[i].size_bytes);
+    }
+    st = xsdk_texture_create(&ui.arabic, XSDK_FORMAT_R8, AR_ATLAS_W, AR_ATLAS_H, 1, true);
+    if (!NT_SUCCESS(st))
+        return st;
+    xsdk_texture_upload(&ui.arabic, 0, arabic_atlas, AR_ATLAS_W);
+    xsdk_gpu_invalidate(ui.arabic.address, ui.arabic.size_bytes);
+    for (int i = 0; i < FLAG_COUNT; i++) {
+        st = xsdk_texture_create(&ui.flags[i], XSDK_FORMAT_DXT1, FLAG_W, FLAG_H, 1, true);
+        if (!NT_SUCCESS(st))
+            return st;
+        xsdk_texture_upload(&ui.flags[i], 0, flag_data[i], (FLAG_W / 4) * 8);
+        xsdk_gpu_invalidate(ui.flags[i].address, ui.flags[i].size_bytes);
     }
     for (int i = 0; i < BUTTON_COUNT; i++) {
         st = xsdk_texture_create(&ui.buttons[i], XSDK_FORMAT_DXT1, BUTTON_SIDE, BUTTON_SIDE, 1, true);
@@ -158,14 +196,21 @@ static void release(void)
 {
     if (ui.ring)
         xsdk_gpu_free(ui.ring);
-    if (ui.has_background)
-        xsdk_texture_free(&ui.background);
+    for (int i = 0; i < ui.bg_count; i++)
+        xsdk_texture_free(&ui.bg[i]);
     xsdk_shader_free(&ui.pixel);
     xsdk_shader_free(&ui.vertex);
+    for (int i = 0; i < 3; i++)
+        xsdk_texture_free(&ui.fonts[i]);
     for (int i = 0; i < COVER_COUNT; i++)
         xsdk_texture_free(&ui.covers[i]);
     for (int i = 0; i < BUTTON_COUNT; i++)
         xsdk_texture_free(&ui.buttons[i]);
+    for (int i = 0; i < FLAG_COUNT; i++)
+        xsdk_texture_free(&ui.flags[i]);
+    xsdk_texture_free(&ui.arabic);
+    for (int i = 0; i < ui.bg_count; i++)
+        xsdk_texture_free(&ui.bg[i]);
     xsdk_texture_free(&ui.poster);
     xsdk_texture_free(&ui.icons);
     memset(&ui, 0, sizeof ui);
@@ -221,7 +266,10 @@ static const XsdkTexture *texture_of(int which)
 {
     if (which == TEXTURE_ICONS) return &ui.icons;
     if (which == TEXTURE_POSTER) return &ui.poster;
-    if (which == TEXTURE_BACKGROUND) return &ui.background;
+    if (which == TEXTURE_BACKGROUND) return &ui.bg[ui.bg_cur];
+    if (which == TEXTURE_ARABIC) return &ui.arabic;
+    if (which >= TEXTURE_FLAG0) return &ui.flags[which - TEXTURE_FLAG0];
+    if (which >= TEXTURE_FONT0) return &ui.fonts[which - TEXTURE_FONT0];
     if (which >= TEXTURE_COVER0 && which < TEXTURE_BUTTON0) return &ui.covers[which - TEXTURE_COVER0];
     return &ui.buttons[which - TEXTURE_BUTTON0];
 }
@@ -372,10 +420,31 @@ void ui_icon(int icon, float x, float y, float size, uint32_t argb)
         0.0f, 1.0f, 1.0f);
 }
 
+static int wall_palette;                 /* 0 default, 1 deep blue, 2 warm, 3 mint */
+void ui_wallpaper_palette(int p) { wall_palette = p < 0 ? 0 : (p > 3 ? 0 : p); }
+
 void ui_wallpaper(void)
 {
     if (!ui.open)
         return;
+    if (wall_palette == 1) {
+        ui_fill(0.0f, 0.0f, 1280.0f, 720.0f, 0.0f, 0xFF050B1C);
+        ui_soft(-300.0f, -360.0f, 1000.0f, 1000.0f, 500.0f, 680.0f, 0xB01F5FD0);
+        ui_soft(620.0f, 140.0f, 1000.0f, 1000.0f, 500.0f, 680.0f, 0x90163E9A);
+        return;
+    }
+    if (wall_palette == 2) {
+        ui_fill(0.0f, 0.0f, 1280.0f, 720.0f, 0.0f, 0xFF1A0B0A);
+        ui_soft(-320.0f, -380.0f, 1000.0f, 1000.0f, 500.0f, 680.0f, 0xB0E0703A);
+        ui_soft(640.0f, 120.0f, 1000.0f, 1000.0f, 500.0f, 680.0f, 0x90B0306A);
+        return;
+    }
+    if (wall_palette == 3) {
+        ui_fill(0.0f, 0.0f, 1280.0f, 720.0f, 0.0f, 0xFF061412);
+        ui_soft(-300.0f, -380.0f, 1000.0f, 1000.0f, 500.0f, 680.0f, 0xB0129A74);
+        ui_soft(640.0f, 140.0f, 1000.0f, 1000.0f, 500.0f, 680.0f, 0x9015A7C0);
+        return;
+    }
     ui_fill(0.0f, 0.0f, 1280.0f, 720.0f, 0.0f, 0xFF090B10);
     /* Soft coloured light, like iOS's: big discs whose edges fade out over most of their radius. */
     ui_soft(-360.0f, -420.0f, 1040.0f, 1040.0f, 520.0f, 700.0f, 0xB0206AA8);
@@ -421,43 +490,183 @@ void ui_button(int index, float x, float y, float size, float alpha)
         size * 0.5f, size * 0.5f, 0.0f, 0.0f, 1.0f, 2.0f);
 }
 
-bool ui_background_set(const uint16_t *pixels, uint32_t width, uint32_t height)
-{
-    if (!ui.open || !pixels || !width || !height)
-        return false;
-    if (ui.has_background) {
-        ui_background_clear();
-    }
-    NTSTATUS st = xsdk_texture_create(&ui.background, XSDK_FORMAT_R5G6B5, width, height, 1, true);
-    if (!NT_SUCCESS(st)) {
-        xsdk_log_write("ui: background texture failed: 0x%08X", (unsigned)st);
-        return false;
-    }
-    xsdk_texture_upload(&ui.background, 0, pixels, width * 2);
-    xsdk_gpu_invalidate(ui.background.address, ui.background.size_bytes);
-    ui.has_background = true;
-    return true;
-}
-
 void ui_background_clear(void)
 {
-    if (ui.has_background) {
-        xsdk_texture_free(&ui.background);
-        ui.has_background = false;
-    }
+    for (int i = 0; i < ui.bg_count; i++)
+        xsdk_texture_free(&ui.bg[i]);
+    ui.bg_count = 0;
+    ui.bg_cur = 0;
+    ui.bg_acc = 0;
 }
 
 bool ui_has_background(void)
 {
-    return ui.has_background;
+    return ui.bg_count > 0;
+}
+
+/* Frames of a picture (each width x height RGB565), with how long each stays in ms (one frame: any value). */
+bool ui_background_frames(const uint16_t *const *pixels, const uint32_t *delays, int count, uint32_t width, uint32_t height)
+{
+    if (!ui.open || !pixels || count < 1 || count > BG_MAX || !width || !height)
+        return false;
+    ui_background_clear();
+    for (int i = 0; i < count; i++) {
+        NTSTATUS st = xsdk_texture_create(&ui.bg[i], XSDK_FORMAT_R5G6B5, width, height, 1, true);
+        if (!NT_SUCCESS(st)) {
+            xsdk_log_write("ui: background frame %d failed: 0x%08X", i, (unsigned)st);
+            ui_background_clear();
+            return false;
+        }
+        xsdk_texture_upload(&ui.bg[i], 0, pixels[i], width * 2);
+        xsdk_gpu_invalidate(ui.bg[i].address, ui.bg[i].size_bytes);
+        ui.bg_delay[i] = delays ? (delays[i] ? delays[i] : 100) : 0;
+        ui.bg_count = i + 1;
+    }
+    ui.bg_cur = 0;
+    ui.bg_acc = 0;
+    return true;
+}
+
+bool ui_background_set(const uint16_t *pixels, uint32_t width, uint32_t height)
+{
+    const uint16_t *one[1] = { pixels };
+    return ui_background_frames(one, NULL, 1, width, height);
+}
+
+int ui_background_frame_index(void) { return ui.bg_cur; }
+
+/* Moves an animated background on by the time passed, in milliseconds. */
+void ui_background_tick(uint32_t ms)
+{
+    if (ui.bg_count < 2)
+        return;
+    ui.bg_acc += ms;
+    while (ui.bg_acc >= ui.bg_delay[ui.bg_cur]) {
+        ui.bg_acc -= ui.bg_delay[ui.bg_cur];
+        ui.bg_cur = (ui.bg_cur + 1) % ui.bg_count;
+        if (ui.bg_delay[ui.bg_cur] == 0)
+            break;
+    }
 }
 
 /* The picture over the whole screen. Drawn first, so everything else lies over it. */
 void ui_background(void)
 {
-    if (!ui.open || !ui.has_background)
+    if (!ui.open || ui.bg_count == 0)
         return;
     const float color[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
     use_texture(TEXTURE_BACKGROUND);
     put_quad(0.0f, 0.0f, 1280.0f, 720.0f, color, 0.0f, 0.0f, 1.0f, 1.0f, 640.0f, 360.0f, 640.0f, 360.0f, 0.0f, 0.0f, 1.0f, 2.0f);
+}
+
+/* ------------------------------------------------------------ text in the chosen font */
+
+typedef struct { const FontGlyph *glyphs; int count; int line; int tex; } FontRef;
+
+static const FontRef font_table[3] = {
+    { font_sans_glyphs, sizeof font_sans_glyphs / sizeof font_sans_glyphs[0], FONT_SANS_LINE, 0 },
+    { font_mono_glyphs, sizeof font_mono_glyphs / sizeof font_mono_glyphs[0], FONT_MONO_LINE, 1 },
+    { font_serif_glyphs, sizeof font_serif_glyphs / sizeof font_serif_glyphs[0], FONT_SERIF_LINE, 2 },
+};
+static const int font_atlas_w[3] = { FONT_SANS_W, FONT_MONO_W, FONT_SERIF_W };
+static const int font_atlas_h[3] = { FONT_SANS_H_PX, FONT_MONO_H_PX, FONT_SERIF_H_PX };
+
+static const FontGlyph *find_glyph(const FontRef *f, uint32_t cp)
+{
+    for (int i = 0; i < f->count; i++)
+        if (f->glyphs[i].cp == cp)
+            return &f->glyphs[i];
+    return NULL;
+}
+
+/* UTF-8 to code points for the Latin-1 range; anything else is skipped. */
+static uint32_t next_cp(const char **p)
+{
+    const unsigned char *s = (const unsigned char *)*p;
+    if (!s[0]) return 0;
+    if (s[0] < 0x80) { *p += 1; return s[0]; }
+    if ((s[0] & 0xE0) == 0xC0 && s[1]) { *p += 2; return ((s[0] & 0x1F) << 6) | (s[1] & 0x3F); }
+    *p += 1;
+    return 0xFFFF;
+}
+
+int ui_font_count(void) { return 3; }
+
+int ui_text_width(int font, const char *utf8)
+{
+    if (font < 0 || font >= 3) return 0;
+    int w = 0;
+    const char *p = utf8;
+    for (uint32_t cp = next_cp(&p); cp; cp = next_cp(&p)) {
+        const FontGlyph *g = find_glyph(&font_table[font], cp);
+        if (g) w += g->adv;
+    }
+    return w;
+}
+
+/* Draws utf8 with the font, its top-left at x,y. Flushes at once, so the order with other drawing is kept. */
+void ui_text(int font, float x, float y, uint32_t argb, const char *utf8)
+{
+    if (!ui.open || font < 0 || font >= 3)
+        return;
+    const float color[4] = { channel(argb >> 16), channel(argb >> 8), channel(argb), channel(argb >> 24) };
+    const FontRef *f = &font_table[font];
+    const float aw = (float)font_atlas_w[font], ah = (float)font_atlas_h[font];
+    use_texture(TEXTURE_FONT0 + font);
+    const char *p = utf8;
+    float pen = x;
+    for (uint32_t cp = next_cp(&p); cp; cp = next_cp(&p)) {
+        const FontGlyph *g = find_glyph(f, cp);
+        if (!g) { if (cp != 0xFFFF) pen += 0; continue; }
+        if (g->w && g->h) {
+            const float x0 = pen + g->bx, y0 = y + g->by;
+            const float x1 = x0 + g->w, y1 = y0 + g->h;
+            put_quad(x0, y0, x1, y1, color, g->x / aw, g->y / ah, (g->x + g->w) / aw, (g->y + g->h) / ah,
+                (x0 + x1) * 0.5f, (y0 + y1) * 0.5f, g->w * 0.5f, g->h * 0.5f, 0.0f, 0.0f, 1.0f, 1.0f);
+        }
+        pen += g->adv;
+    }
+    ui_flush();
+}
+
+/* A flag (0 Tunisia, 1 Algeria, 2 United Kingdom, 3 France, 4 Spain), at x,y, drawn at its own size. */
+void ui_flag(int index, float x, float y, float w, float h)
+{
+    if (!ui.open || index < 0 || index >= FLAG_COUNT)
+        return;
+    const float color[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+    use_texture(TEXTURE_FLAG0 + index);
+    put_quad(x, y, x + w, y + h, color, 0.0f, 0.0f, 1.0f, 1.0f, x + w * 0.5f, y + h * 0.5f, w * 0.5f, h * 0.5f,
+        2.0f, 0.0f, 1.0f, 2.0f);
+}
+
+/* ------------------------------------------------------------ Arabic text (pictures) */
+
+/* The index of an Arabic string in the table, or -1 if it is not there. */
+int ui_arabic_find(const char *s)
+{
+    for (int i = 0; i < AR_COUNT; i++)
+        if (!strcmp(arabic_entries[i].text, s))
+            return i;
+    return -1;
+}
+
+int ui_arabic_width(int index)
+{
+    return (index >= 0 && index < AR_COUNT) ? arabic_entries[index].w - 4 : 0;
+}
+
+/* Draws the Arabic string at x,y (its top-left, like the other text). Flushes at once. */
+void ui_arabic(int index, float x, float y, uint32_t argb)
+{
+    if (!ui.open || index < 0 || index >= AR_COUNT)
+        return;
+    const ArabicEntry *e = &arabic_entries[index];
+    const float color[4] = { channel(argb >> 16), channel(argb >> 8), channel(argb), channel(argb >> 24) };
+    const float aw = (float)AR_ATLAS_W, ah = (float)AR_ATLAS_H;
+    const float x0 = x + e->left - 2.0f, y0 = y + e->top - 2.0f, x1 = x0 + e->w, y1 = y0 + e->h;
+    use_texture(TEXTURE_ARABIC);
+    put_quad(x0, y0, x1, y1, color, e->x / aw, e->y / ah, (e->x + e->w) / aw, (e->y + e->h) / ah,
+        (x0 + x1) * 0.5f, (y0 + y1) * 0.5f, e->w * 0.5f, e->h * 0.5f, 0.0f, 0.0f, 1.0f, 1.0f);
+    ui_flush();
 }

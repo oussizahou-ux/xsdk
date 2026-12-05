@@ -19,6 +19,11 @@ typedef struct {
 } GifAnim;
 
 int gif_decode(const uint8_t *data, size_t size, GifAnim *out);
+
+/* Called once per composited frame (RGBA, width*height*4, the frame is freed after the call). Non-zero stops it. */
+typedef int (*GifFrameFn)(void *ctx, const uint8_t *rgba, uint32_t width, uint32_t height, uint16_t delay_ms, uint32_t index);
+/* Decodes frame by frame, without keeping them: for animations too big to hold. */
+int gif_stream(const uint8_t *data, size_t size, GifFrameFn fn, void *ctx, uint32_t *width, uint32_t *height);
 void gif_free(GifAnim *a);
 
 #ifdef __cplusplus

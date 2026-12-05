@@ -42,7 +42,7 @@ _Static_assert((int)INPUT_GAMEPAD_BACK == (int)PAD_BACK, "button layout differs 
 
 /* ------------------------------------------------------------ languages */
 
-enum { LANG_EN, LANG_ES, LANG_TN, LANG_COUNT };
+enum { LANG_EN, LANG_ES, LANG_TN, LANG_AR, LANG_COUNT };
 
 /* Tounsi = Tunisian Arabic written with Latin letters and numbers (3 = ع, 5 = خ, 7 = ح, 8 = غ, 9 = ق). */
 #define STRINGS(X) \
@@ -59,6 +59,12 @@ enum { LANG_EN, LANG_ES, LANG_TN, LANG_COUNT };
     X(S_MOVE,       "Move (cut)",                       "Mover (cortar)",                       "Na9el (couper)") \
     X(S_PASTE,      "Paste here",                       "Pegar aquí",                           "7ot hné") \
     X(S_DELETE,     "Delete",                           "Eliminar",                             "Fassa5") \
+    X(S_HB_OPEN,    "Open",     "Ouvrir",   "Ofta7") \
+    X(S_HB_BACK,    "Back",     "Atrás",    "Raja3") \
+    X(S_HB_MARK,    "Mark",     "Marcar",   "3alem") \
+    X(S_HB_MENU,    "Menu",     "Menú",     "Menu") \
+    X(S_HB_LANG,    "Language", "Idioma",   "Lo8a") \
+    X(S_HB_SETTINGS,"Settings", "Ajustes",  "Réglages") \
     X(S_SETTINGS,   "Settings",                         "Ajustes",                              "Les réglages") \
     X(S_WALL,       "Change wallpaper",                 "Cambiar fondo",                        "Bdel el fond") \
     X(S_MAKEZIP,    "Create ZIP here",                  "Crear ZIP aquí",                       "Zipa hné") \
@@ -103,10 +109,19 @@ static const char *const g_text[S_COUNT][LANG_COUNT] = {
 static int g_lang = LANG_EN;
 static bool g_sound_on = true;
 static int g_icon_size = 1;                   /* 0 small, 1 normal, 2 large */
+static int g_accent = 0;                      /* 0 blue, 1 green, 2 purple, 3 orange */
+static int g_font = 0;                        /* 0 built-in, 1 sans, 2 mono, 3 serif */
+static int g_bg = 0;                          /* the default background: 0..3 */
 static const int ICON_PX[3] = { 20, 24, 32 };
 static int g_set_cursor;
-enum { SET_LANG, SET_SOUND, SET_WALL, SET_ICONS, SET_CLOSE, SET_COUNT };
-#define T(id) (g_text[id][g_lang])
+enum { SET_LANG, SET_SOUND, SET_WALL, SET_ICONS, SET_FONT, SET_BG, SET_ACCENT, SET_CLOSE, SET_COUNT };
+#include "arabic_text.h"
+static bool g_modern;                        /* the glass look is on: the shapes could be drawn */
+static const char *ar_or_en(int id)
+{
+    return (ar_text[id] && g_modern) ? ar_text[id] : g_text[id][LANG_EN];   /* the plain look has no Arabic: English */
+}
+#define T(id) (g_lang == LANG_AR ? ar_or_en(id) : g_text[id][g_lang])
 
 /* ------------------------------------------------------------ drawing */
 
@@ -124,7 +139,28 @@ static const uint32_t COL_EDGE = 0xFF5B6B8C;        /* panel outline */
 enum { SCREEN_W = 1280, SCREEN_H = 720, CELL_W = 10, CELL_H = 20, MARGIN_X = 20,
        LIST_Y = 100, CLASSIC_ROWS = 28, MAX_COLS = 124 };
 static int g_list_rows = CLASSIC_ROWS;      /* 14 in the glass look */
-static bool g_modern;                        /* the glass look is on: the shapes could be drawn */
+
+static void text_at(int x, int y, int scale, uint32_t argb, const char *s);
+
+/* Every piece of text goes through here: the chosen font in the glass look, the built-in font otherwise. */
+static void text_at(int x, int y, int scale, uint32_t argb, const char *s)
+{
+#ifndef UI_CLASSIC
+    if (g_modern && scale == 1 && g_lang == LANG_AR) {
+        const int idx = ui_arabic_find(s);
+        if (idx >= 0) {
+            ui_arabic(idx, (float)x, (float)y, argb);
+            return;
+        }
+    }
+    if (g_modern && scale == 1 && g_font > 0) {
+        ui_text(g_font - 1, (float)x, (float)y, argb, s);
+        return;
+    }
+#endif
+    xsdk_text_draw(x, y, scale, argb, s);
+}
+
 
 static void put(int x, int y, uint32_t argb, const char *fmt, ...)
 {
@@ -133,7 +169,7 @@ static void put(int x, int y, uint32_t argb, const char *fmt, ...)
     va_start(ap, fmt);
     vsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
-    xsdk_text_draw(x, y, 1, argb, buf);
+    text_at(x, y, 1, argb, buf);
 }
 
 /* a row of full blocks starting at pixel x: the background of a selection or a panel */
@@ -144,7 +180,7 @@ static void bar_at(int x, int y, uint32_t argb, int cols)
     for (int i = 0; i < n; i++)
         memcpy(buf + 3 * i, "\xE2\x96\x88", 3);     /* U+2588 full block */
     buf[3 * n] = 0;
-    xsdk_text_draw(x, y, 1, argb, buf);
+    text_at(x, y, 1, argb, buf);
 }
 
 static void bar(int y, uint32_t argb, int cols)
@@ -174,18 +210,18 @@ static void panel_draw(const Panel *p)
     for (int i = 1; i < n - 1; i++) { memcpy(line + k, "\xE2\x94\x80", 3); k += 3; }
     memcpy(line + k, "\xE2\x94\x90", 3); k += 3;                      /* top right corner */
     line[k] = 0;
-    xsdk_text_draw(p->x, p->y, 1, COL_EDGE, line);
+    text_at(p->x, p->y, 1, COL_EDGE, line);
 
     k = 0;
     memcpy(line + k, "\xE2\x94\x94", 3); k += 3;                      /* bottom left corner */
     for (int i = 1; i < n - 1; i++) { memcpy(line + k, "\xE2\x94\x80", 3); k += 3; }
     memcpy(line + k, "\xE2\x94\x98", 3); k += 3;                      /* bottom right corner */
     line[k] = 0;
-    xsdk_text_draw(p->x, p->y + (p->rows - 1) * CELL_H, 1, COL_EDGE, line);
+    text_at(p->x, p->y + (p->rows - 1) * CELL_H, 1, COL_EDGE, line);
 
     for (int r = 1; r < p->rows - 1; r++) {                              /* the two sides */
-        xsdk_text_draw(p->x, p->y + r * CELL_H, 1, COL_EDGE, "\xE2\x94\x82");
-        xsdk_text_draw(p->x + (n - 1) * CELL_W, p->y + r * CELL_H, 1, COL_EDGE, "\xE2\x94\x82");
+        text_at(p->x, p->y + r * CELL_H, 1, COL_EDGE, "\xE2\x94\x82");
+        text_at(p->x + (n - 1) * CELL_W, p->y + r * CELL_H, 1, COL_EDGE, "\xE2\x94\x82");
     }
 }
 
@@ -351,11 +387,17 @@ static void config_load(void)
             g_lang = LANG_ES;
         return;
     }
-    int lang = 0, sound = 1, icons = 1;
-    const int got = fscanf(f, "lang=%d sound=%d icon=%d", &lang, &sound, &icons);
+    int lang = 0, sound = 1, icons = 1, accent = 0, font = 0, bg = 0;
+    const int got = fscanf(f, "lang=%d sound=%d icon=%d accent=%d font=%d bg=%d", &lang, &sound, &icons, &accent, &font, &bg);
+    if (got >= 6) {
+        if (font >= 0 && font < 4) g_font = font;
+        if (bg >= 0 && bg < 4) g_bg = bg;
+    }
     if (got >= 2) {
-        if (got == 3 && icons >= 0 && icons < 3)
+        if (got >= 3 && icons >= 0 && icons < 3)
             g_icon_size = icons;
+        if (got == 4 && accent >= 0 && accent < 4)
+            g_accent = accent;
         if (lang >= 0 && lang < LANG_COUNT)
             g_lang = lang;
         g_sound_on = sound != 0;
@@ -368,13 +410,15 @@ static void config_save(void)
     FILE *f = fopen(CONFIG_PATH, "w");
     if (!f)
         return;
-    fprintf(f, "lang=%d sound=%d icon=%d\n", g_lang, g_sound_on ? 1 : 0, g_icon_size);
+    fprintf(f, "lang=%d sound=%d icon=%d accent=%d font=%d bg=%d\n", g_lang, g_sound_on ? 1 : 0, g_icon_size, g_accent, g_font, g_bg);
     fclose(f);
 }
 
 static void lang_step(int dir)
 {
     g_lang = (g_lang + dir + LANG_COUNT) % LANG_COUNT;
+    if (!g_modern && g_lang == LANG_AR)
+        g_lang = dir > 0 ? LANG_EN : LANG_TN;      /* the plain look skips Arabic */
     config_save();
 }
 
@@ -963,22 +1007,41 @@ static void wallpaper_save_path(const char *path)
 }
 
 /* Decodes the picture and makes it the background. False, with the reason in the status line. */
-static bool wallpaper_apply(const char *path)
+/* Loads the picture as the background: every frame of an animation, or the one of a still picture. */
+static bool wallpaper_load_frames(const char *path, int *out_count)
 {
-    static uint16_t px[WALL_W * WALL_H];
-    int rc = wallpaper_decode_file(path, px);
-    if (rc) {
-        set_status(COL_ERR, "%s", wallpaper_error_text(rc));
+    static WallFrame frames[40];
+    const int n = wallpaper_decode_anim(path, frames, 40);
+    if (n < 0) {
+        set_status(COL_ERR, "%s", wallpaper_error_text(n));
         sfx(SFX_ERROR);
         return false;
     }
 #ifndef UI_CLASSIC
-    if (g_modern && !ui_background_set(px, WALL_W, WALL_H)) {
-        set_status(COL_ERR, "%s", T(S_FAILED));
-        sfx(SFX_ERROR);
-        return false;
+    if (g_modern) {
+        static const uint16_t *pp[40];
+        static uint32_t dl[40];
+        for (int i = 0; i < n; i++) {
+            pp[i] = frames[i].px;
+            dl[i] = frames[i].delay_ms;
+        }
+        if (!ui_background_frames(pp, dl, n, WALL_W, WALL_H)) {
+            wallpaper_free_frames(frames, n);
+            set_status(COL_ERR, "%s", T(S_FAILED));
+            sfx(SFX_ERROR);
+            return false;
+        }
     }
 #endif
+    wallpaper_free_frames(frames, n);
+    if (out_count) *out_count = n;
+    return true;
+}
+
+static bool wallpaper_apply(const char *path)
+{
+    if (!wallpaper_load_frames(path, NULL))
+        return false;
     snprintf(g_wall_path, sizeof g_wall_path, "%s", path);
     wallpaper_save_path(path);
     set_status(COL_MARK, "%s", T(S_DONE));
@@ -1026,17 +1089,60 @@ static void pick_update(const Pad *p)
     }
 }
 
+#ifndef UI_CLASSIC
+static void selection_pill(float x, float y, float w, float h, float r);
+#endif
+
+static const char *accent_names(int i)
+{
+    static const char *const names[4] = { "Blue", "Green", "Purple", "Orange" };
+    return names[i];
+}
+
 static const char *settings_label(int item, char *buf, size_t cap)
 {
     static const char *const sizes_en[3] = { "Small", "Normal", "Large" };
     static const char *const sizes_es[3] = { "Pequeño", "Normal", "Grande" };
-    static const char *const sizes_tn[3] = { "Sghir", "3ادي", "Kbir" };
+    static const char *const sizes_tn[3] = { "Sghir", "3adi", "Kbir" };
     const char *size = g_lang == LANG_ES ? sizes_es[g_icon_size] : g_lang == LANG_TN ? sizes_tn[g_icon_size] : sizes_en[g_icon_size];
     switch (item) {
     case SET_LANG: snprintf(buf, cap, "%s", T(S_LANG)); break;
     case SET_SOUND: snprintf(buf, cap, "%s", g_sound_on ? T(S_SOUND_ON) : T(S_SOUND_OFF)); break;
     case SET_WALL: snprintf(buf, cap, "%s", T(S_WALL)); break;
-    case SET_ICONS: snprintf(buf, cap, "%s: %s", g_lang == LANG_ES ? "Iconos" : g_lang == LANG_TN ? "Lwan" : "Icons", size); break;
+    case SET_ICONS:
+        if (g_lang == LANG_AR) {
+            static const char *const icons_ar[3] = { "الأيقونات: صغير", "الأيقونات: عادي", "الأيقونات: كبير" };
+            snprintf(buf, cap, "%s", icons_ar[g_icon_size]);
+            break;
+        }
+        snprintf(buf, cap, "%s: %s", g_lang == LANG_ES ? "Iconos" : g_lang == LANG_TN ? "Lwan" : "Icons", size); break;
+    case SET_FONT: {
+        static const char *const fonts[4] = { "Pixel", "Sans", "Mono", "Serif" };
+        if (g_lang == LANG_AR) {
+            static const char *const font_ar[4] = { "الخط: Pixel", "الخط: Sans", "الخط: Mono", "الخط: Serif" };
+            snprintf(buf, cap, "%s", font_ar[g_font]);
+            break;
+        }
+        snprintf(buf, cap, "%s: %s", g_lang == LANG_ES ? "Fuente" : g_lang == LANG_TN ? "Lkhat" : "Font", fonts[g_font]);
+        break;
+    }
+    case SET_BG: {
+        static const char *const bgs[4] = { "Dark", "Deep blue", "Warm", "Mint" };
+        if (g_lang == LANG_AR) {
+            static const char *const bg_ar[4] = { "الخلفية: داكن", "الخلفية: أزرق عميق", "الخلفية: دافئ", "الخلفية: نعناعي" };
+            snprintf(buf, cap, "%s", bg_ar[g_bg]);
+            break;
+        }
+        snprintf(buf, cap, "%s: %s", g_lang == LANG_ES ? "Fondo" : g_lang == LANG_TN ? "Fond" : "Background", bgs[g_bg]);
+        break;
+    }
+    case SET_ACCENT:
+        if (g_lang == LANG_AR) {
+            static const char *const acc_ar[4] = { "لون التمييز: أزرق", "لون التمييز: أخضر", "لون التمييز: بنفسجي", "لون التمييز: برتقالي" };
+            snprintf(buf, cap, "%s", acc_ar[g_accent]);
+            break;
+        }
+        snprintf(buf, cap, "%s: %s", g_lang == LANG_ES ? "Color" : g_lang == LANG_TN ? "Coulour" : "Accent colour", accent_names(g_accent)); break;
     default: snprintf(buf, cap, "%s", T(S_CLOSE)); break;
     }
     return buf;
@@ -1059,6 +1165,15 @@ static void settings_update(const Pad *p)
             }
             break;
         case SET_ICONS: g_icon_size = (g_icon_size + dir + 3) % 3; config_save(); break;
+        case SET_ACCENT: g_accent = (g_accent + dir + 4) % 4; config_save(); break;
+        case SET_FONT: g_font = (g_font + dir + 4) % 4; config_save(); break;
+        case SET_BG:
+            g_bg = (g_bg + dir + 4) % 4;
+#ifndef UI_CLASSIC
+            ui_wallpaper_palette(g_bg);
+#endif
+            config_save();
+            break;
         default:
             if (p->pressed & PAD_A) { g_mode = MODE_BROWSE; return; }
             break;
@@ -1085,15 +1200,33 @@ static void draw_settings(void)
     for (int i = 0; i < SET_COUNT; i++) {
         char label[160];
         const uint32_t c = i == g_set_cursor ? COL_TITLE : COL_TEXT;
+#ifndef UI_CLASSIC
+        if (g_modern && i == g_set_cursor) {
+            selection_pill((float)x - 14.0f, (float)(y + i * 40) - 6.0f, 652.0f, 34.0f, 16.0f);
+            ui_flush();
+        }
+#endif
         if (i == g_set_cursor) put(x - 6, y + i * 40, COL_TITLE, ">");
         put(x + 24, y + i * 40, c, "%s", settings_label(i, label, sizeof label));
     }
-    put(x, SCREEN_H - 62, COL_DIM, "A / Left / Right change   B back");
+#ifndef UI_CLASSIC
+    if (g_modern) {
+        /* the flag of the language in use, at the end of the Language row */
+        static const int flag_of_lang[LANG_COUNT] = { 2, 4, 0, 1 };   /* English: UK, Spanish: Spain, Tounsi: Tunisia, Arabic: Algeria */
+        ui_flag(flag_of_lang[g_lang], (float)x + 600.0f, (float)y - 6.0f, 40.0f, 27.0f);
+        ui_flush();
+    }
+#endif
+    put(x, y + (SET_COUNT - 1) * 40 + 40, COL_DIM, "%s", g_lang == LANG_AR ? "يسار / يمين للتغيير   B رجوع" : "A / Left / Right change   B back");
 }
 
 static void draw_pick(void)
 {
     const int x = 60, y = 150;
+    {
+        const Panel bg = { 40, 96, 120, 28 };   /* a solid panel over the list, so nothing shows through */
+        panel_draw(&bg);
+    }
     put(x, y - 40, COL_TITLE, "%s", T(S_WALL));
     put(x, y - 18, COL_DIM, "%s", g_pick.path[0] ? g_pick.path : T(S_DRIVES));
     if (g_pick.count == 0)
@@ -1455,7 +1588,7 @@ static void draw_confirm(void)
         cols = 40;
     const Panel p = panel_centered(cols, 5, 280);
     panel_draw(&p);
-    xsdk_text_draw(p.x + (p.cols * CELL_W - (int)w) / 2, p.y + 2 * CELL_H, 1, COL_TEXT, msg);
+    text_at(p.x + (p.cols * CELL_W - (int)w) / 2, p.y + 2 * CELL_H, 1, COL_TEXT, msg);
 }
 
 static void draw_busy(void)
@@ -1479,7 +1612,7 @@ static void draw_busy(void)
         q += 3;
     }
     barbuf[q] = 0;
-    xsdk_text_draw(x, p.y + 5 * CELL_H, 1, COL_ACCENT, barbuf);
+    text_at(x, p.y + 5 * CELL_H, 1, COL_ACCENT, barbuf);
     put(x, p.y + 6 * CELL_H, COL_DIM, "%u %s   %s", (unsigned)g_job.fj.files_done, T(S_FILES), T(S_CANCEL_HINT));
 }
 
@@ -1488,7 +1621,11 @@ static void draw_busy(void)
 
 enum { MROW_H = 34, MLIST_Y = 140, MLIST_X = 60, MLIST_W = 1160, MPILL_R = 15 };
 
-static const uint32_t C_PILL = 0x4D0A84FF, C_PILL_EDGE = 0xFF78E1FF, C_PILL_GLOW = 0x703CC8FF;
+static const uint32_t ACCENTS[4] = { 0x0A84FF, 0x30D158, 0xBF5AF2, 0xFF9F0A };   /* blue, green, purple, orange */
+static uint32_t accent_argb(uint32_t alpha) { return (alpha << 24) | ACCENTS[g_accent]; }
+#define C_PILL (accent_argb(0x4D))
+#define C_PILL_EDGE (accent_argb(0xFF))
+#define C_PILL_GLOW (accent_argb(0x70))
 static const uint32_t C_GLASS = 0xD81B2233, C_GLASS_TINT = 0x14FFFFFF, C_GLASS_EDGE = 0x66FFFFFF, C_SHADOW = 0x78000000;
 
 static const int g_menu_icon[M_COUNT] = { ICON_COPY, ICON_MOVE, ICON_PASTE, ICON_TRASH, ICON_ZIP, ICON_ZIP, ICON_FILE, ICON_NEWFOLDER,
@@ -1515,7 +1652,7 @@ static void put_centered(float cx, int y, uint32_t argb, const char *text)
 {
     uint32_t w, h;
     xsdk_text_measure(text, 1, &w, &h);
-    xsdk_text_draw((int)(cx - (float)w / 2.0f), y, 1, argb, text);
+    text_at((int)(cx - (float)w / 2.0f), y, 1, argb, text);
 }
 
 static void draw_intro_modern(void)
@@ -1568,10 +1705,42 @@ static void draw_card_modern(void)
     ui_button(player_paused() ? 4 : 1, bx + 34.0f, y + 70.0f, 30.0f, 1.0f);    /* play / pause */
     ui_button(8, bx + 70.0f, y + 72.0f, 26.0f, 1.0f);                          /* next */
     ui_flush();
-    xsdk_text_draw((int)bx, (int)y + 12, 1, COL_TEXT, inf.title);
+    text_at((int)bx, (int)y + 12, 1, COL_TEXT, inf.title);
     put((int)bx, (int)y + 34, COL_DIM, "%s", inf.artist);
     put((int)bx + 112, (int)y + 78, COL_DIM, "%u:%02u / %u:%02u",
         (unsigned)(pos / 60), (unsigned)(pos % 60), (unsigned)(inf.seconds / 60), (unsigned)(inf.seconds % 60));
+}
+
+/* The bottom help: each button as its picture from the sprite sheet, then its name. */
+static void draw_help_bar_modern(int y)
+{
+    /* button, second button (-1 for none), the label */
+    static const struct { int b1, b2, string; } items[6] = {
+        { 1, -1, S_HB_OPEN }, { 0, -1, S_HB_BACK }, { 4, -1, S_HB_MARK }, { 5, -1, S_HB_MENU },
+        { 7, 9, S_HB_LANG }, { 8, -1, S_HB_SETTINGS },
+    };
+    const float total_x = 640.0f;
+    float widths[6];
+    float sum = 0.0f;
+    for (int i = 0; i < 6; i++) {
+        uint32_t tw, th;
+        xsdk_text_measure(T(items[i].string), 1, &tw, &th);
+        widths[i] = (items[i].b2 >= 0 ? 2.0f : 1.0f) * 30.0f + 8.0f + (float)tw + 26.0f;
+        sum += widths[i];
+    }
+    float x = total_x - sum / 2.0f;
+    for (int i = 0; i < 6; i++) {
+        ui_button(items[i].b1, x, (float)y - 14.0f, 28.0f, 1.0f);
+        if (items[i].b2 >= 0)
+            ui_button(items[i].b2, x + 30.0f, (float)y - 14.0f, 28.0f, 1.0f);
+        x += widths[i];
+    }
+    ui_flush();
+    x = total_x - sum / 2.0f;
+    for (int i = 0; i < 6; i++) {
+        text_at((int)x + (items[i].b2 >= 0 ? 68 : 38), y - 10, 1, 0xFFDDE3EC, T(items[i].string));
+        x += widths[i];
+    }
 }
 
 static void draw_frame_modern(void)
@@ -1609,7 +1778,7 @@ static void draw_frame_modern(void)
     ui_flush();
 
     /* ---- the text over them */
-    xsdk_text_draw(MLIST_X, 34, 2, COL_TEXT, T(S_TITLE));
+    text_at(MLIST_X, 34, 2, COL_TEXT, T(S_TITLE));
     if (g_card_frames <= 0)
         put(MLIST_X + MLIST_W - 240, 48, COL_DIM, "%s", T(S_DEV));
     put(MLIST_X + 2, 92, COL_DIM, "%s", b->path[0] ? b->path : T(S_DRIVES));
@@ -1642,7 +1811,7 @@ static void draw_frame_modern(void)
     } else if (g_clip.count) {
         put(MLIST_X + 2, 622, COL_DIM, g_clip.move ? T(S_CLIP_MOVE) : T(S_CLIP_COPY), g_clip.count);
     }
-    put_centered(640.0f, 663, 0xFFB4BCC8, T(S_HELP));
+    draw_help_bar_modern(663);
     draw_now_playing(MLIST_X + 2, 118);
     draw_card_modern();
 
@@ -1677,7 +1846,7 @@ static void draw_frame_modern(void)
         glass_panel(x, y, w, 120, 26);
         ui_icon(ICON_TRASH, x + 34, y + 44, 32, 0xFFFF6961);
         ui_flush();
-        xsdk_text_draw((int)x + 90, (int)y + 50, 1, COL_TEXT, msg);
+        text_at((int)x + 90, (int)y + 50, 1, COL_TEXT, msg);
     } else if (g_mode == MODE_BUSY) {
         const float x = 260, y = 250, w = 760, h = 200;
         glass_panel(x, y, w, h, 28);
@@ -1709,11 +1878,11 @@ static void draw_intro(void)
 {
     uint32_t w, h;
     xsdk_text_measure(T(S_TITLE), 4, &w, &h);
-    xsdk_text_draw((SCREEN_W - (int)w) / 2, 250, 4, COL_TITLE, T(S_TITLE));
+    text_at((SCREEN_W - (int)w) / 2, 250, 4, COL_TITLE, T(S_TITLE));
     xsdk_text_measure("oussixit", 2, &w, &h);
-    xsdk_text_draw((SCREEN_W - (int)w) / 2, 360, 2, COL_TEXT, "oussixit");
+    text_at((SCREEN_W - (int)w) / 2, 360, 2, COL_TEXT, "oussixit");
     xsdk_text_measure(T(S_DEV), 1, &w, &h);
-    xsdk_text_draw((SCREEN_W - (int)w) / 2, 420, 1, COL_DIM, T(S_DEV));
+    text_at((SCREEN_W - (int)w) / 2, 420, 1, COL_DIM, T(S_DEV));
 }
 
 static void draw_now_playing(int x, int y)
@@ -1740,7 +1909,7 @@ static void draw_frame(void)
         g_intro_frames--;
         return;
     }
-    xsdk_text_draw(MARGIN_X, 6, 2, COL_TITLE, T(S_TITLE));
+    text_at(MARGIN_X, 6, 2, COL_TITLE, T(S_TITLE));
     put(SCREEN_W - MARGIN_X - 240, 14, COL_DIM, "%s", T(S_DEV));
     put(MARGIN_X, 56, COL_DIM, "%s", g_b.path[0] ? g_b.path : T(S_DRIVES));
     draw_now_playing(MARGIN_X, 78);
@@ -1817,10 +1986,9 @@ int main(void)
             fclose(cf);
         }
 #ifndef UI_CLASSIC
+        ui_wallpaper_palette(g_bg);
         if (saved[0] && g_modern) {
-            static uint16_t bgpx[WALL_W * WALL_H];
-            if (wallpaper_decode_file(saved, bgpx) == 0)
-                ui_background_set(bgpx, WALL_W, WALL_H);
+            wallpaper_load_frames(saved, NULL);
         }
 #endif
     }
@@ -1837,6 +2005,9 @@ int main(void)
     while (!g_quit) {
         if (g_card_frames > 0)
             g_card_frames--;
+#ifndef UI_CLASSIC
+        ui_background_tick(16);
+#endif
         const Pad pad = read_pad();
         update(&pad);
 

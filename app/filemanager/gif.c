@@ -83,7 +83,24 @@ void gif_free(GifAnim *a)
     memset(a, 0, sizeof *a);
 }
 
+static int gif_core(const uint8_t *data, size_t size, GifAnim *out, GifFrameFn fn, void *ctx);
+
 int gif_decode(const uint8_t *data, size_t size, GifAnim *out)
+{
+    return gif_core(data, size, out, NULL, NULL);
+}
+
+int gif_stream(const uint8_t *data, size_t size, GifFrameFn fn, void *ctx, uint32_t *width, uint32_t *height)
+{
+    GifAnim a;
+    int rc = gif_core(data, size, &a, fn, ctx);
+    if (width) *width = a.width;
+    if (height) *height = a.height;
+    gif_free(&a);
+    return rc;
+}
+
+static int gif_core(const uint8_t *data, size_t size, GifAnim *out, GifFrameFn fn, void *ctx)
 {
     memset(out, 0, sizeof *out);
     Rd r = { data, size, 0 };
@@ -184,6 +201,12 @@ int gif_decode(const uint8_t *data, size_t size, GifAnim *out)
         uint8_t *frame = (uint8_t *)malloc(pix * 4);
         if (!frame) { rc = GIF_ERR_NOMEM; break; }
         memcpy(frame, canvas, pix * 4);
+        if (fn) {
+            const int r = fn(ctx, frame, out->width, out->height, (uint16_t)(delay * 10), out->frame_count);
+            free(frame);
+            out->frame_count++;
+            if (r) { rc = GIF_ERR_DATA; break; }
+        } else {
         uint32_t n = out->frame_count;
         uint8_t **nf = (uint8_t **)realloc(out->frames, (n + 1) * sizeof *nf);
         uint16_t *nd = (uint16_t *)realloc(out->delays_ms, (n + 1) * sizeof *nd);
@@ -192,6 +215,7 @@ int gif_decode(const uint8_t *data, size_t size, GifAnim *out)
         out->frames[n] = frame;
         out->delays_ms[n] = (uint16_t)(delay * 10);
         out->frame_count = n + 1;
+        }
         /* what comes next: the disposal of this frame */
         if (disposal == 2) {                            /* restore to background: clear the area */
             for (int y = iy; y < iy + ih && y < sh; y++)
