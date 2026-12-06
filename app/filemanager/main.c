@@ -117,7 +117,7 @@ static int g_font = 0;                        /* 0 built-in, 1 sans, 2 mono, 3 s
 static int g_bg = 0;                          /* the default background: 0..3 */
 static const int ICON_PX[3] = { 20, 24, 32 };
 static int g_set_cursor;
-enum { SET_LANG, SET_SOUND, SET_SOUNDSET, SET_WALL, SET_ICONS, SET_FONT, SET_BG, SET_ACCENT, SET_FOLDER, SET_FOLDER_COLOR, SET_VIEW, SET_CLOSE, SET_COUNT };
+enum { SET_LANG, SET_SOUND, SET_SOUNDSET, SET_WALL, SET_WALL_CLEAR, SET_ICONS, SET_FONT, SET_BG, SET_ACCENT, SET_FOLDER, SET_FOLDER_COLOR, SET_VIEW, SET_CLOSE, SET_COUNT };
 static int g_folder_style = 0;                /* 0 default icon, 1 the FLO picture, 2 the picture the user made */
 static int g_view_grid = 0;                   /* 0 list, 1 tiles (the folders as big tiles, like Windows) */
 enum { GRID_COLS = 4, GRID_ROWS = 3, TILE_W = 280, TILE_H = 150, GRID_X = 60, GRID_Y = 136 };
@@ -800,11 +800,11 @@ static Pad read_pad(void)
 typedef enum { MODE_BROWSE, MODE_MENU, MODE_CONFIRM, MODE_BUSY, MODE_PASSWORD, MODE_PICK_WALL, MODE_SETTINGS } Mode;
 
 typedef enum {
-    M_COPY, M_MOVE, M_PASTE, M_DELETE, M_UNZIP, M_MAKEZIP, M_WALL, M_NEWDIR, M_MARKALL, M_UNMARK, M_LANG, M_SOUND, M_CLOSE, M_COUNT
+    M_COPY, M_MOVE, M_PASTE, M_NEWDIR, M_MARKALL, M_UNMARK, M_MAKEZIP, M_UNZIP, M_WALL, M_SOUND, M_LANG, M_DELETE, M_CLOSE, M_COUNT
 } MenuItem;
 
 static const int g_menu_text[M_COUNT] = {
-    S_COPY, S_MOVE, S_PASTE, S_DELETE, S_UNZIP, S_MAKEZIP, S_WALL, S_NEWDIR, S_MARKALL, S_UNMARK, S_LANG, S_SOUND_ON, S_CLOSE
+    S_COPY, S_MOVE, S_PASTE, S_NEWDIR, S_MARKALL, S_UNMARK, S_MAKEZIP, S_UNZIP, S_WALL, S_SOUND_ON, S_LANG, S_DELETE, S_CLOSE
 };
 
 static Mode g_mode = MODE_BROWSE;
@@ -1180,6 +1180,7 @@ static const char *settings_label(int item, char *buf, size_t cap)
     case SET_LANG: snprintf(buf, cap, "%s", T(S_LANG)); break;
     case SET_SOUND: snprintf(buf, cap, "%s", g_sound_on ? T(S_SOUND_ON) : T(S_SOUND_OFF)); break;
     case SET_WALL: snprintf(buf, cap, "%s", T(S_WALL)); break;
+    case SET_WALL_CLEAR: snprintf(buf, cap, "%s", "Remove wallpaper"); break;
     case SET_ICONS:
         if (g_lang == LANG_AR) {
             static const char *const icons_ar[3] = { "الأيقونات: صغير", "الأيقونات: عادي", "الأيقونات: كبير" };
@@ -1251,6 +1252,17 @@ static void settings_update(const Pad *p)
         case SET_ACCENT: g_accent = (g_accent + dir + 4) % 4; config_save(); break;
         case SET_FOLDER: g_folder_style = (g_folder_style + dir + 3) % 3; config_save(); break;
         case SET_VIEW: g_view_grid = !g_view_grid; config_save(); break;
+        case SET_WALL_CLEAR:
+            if (p->pressed & PAD_A) {
+#ifndef UI_CLASSIC
+                ui_background_clear();
+#endif
+                g_wall_path[0] = 0;
+                wallpaper_save_path("");
+                set_status(COL_MARK, "%s", T(S_DONE));
+                sfx(SFX_DONE);
+            }
+            break;
         case SET_SOUNDSET: g_sound_set = (g_sound_set + dir + SOUNDSET_COUNT) % SOUNDSET_COUNT; config_save(); sfx(SFX_SELECT); break;
         case SET_FOLDER_COLOR: g_folder_color = (g_folder_color + dir + 5) % 5; config_save(); break;
         case SET_FONT: g_font = (g_font + dir + 4) % 4; config_save(); break;
@@ -1275,7 +1287,7 @@ static void draw_settings(void)
     const int x = 300, y = 170;
 #ifndef UI_CLASSIC
     if (g_modern) {
-        glass_panel((float)x - 20.0f, (float)y - 60.0f, 680.0f, 500.0f, 26.0f);
+        glass_panel((float)x - 20.0f, (float)y - 60.0f, 680.0f, 520.0f, 26.0f);
         ui_flush();
     } else
 #endif
@@ -1289,12 +1301,12 @@ static void draw_settings(void)
         const uint32_t c = i == g_set_cursor ? COL_TITLE : COL_TEXT;
 #ifndef UI_CLASSIC
         if (g_modern && i == g_set_cursor) {
-            selection_pill((float)x - 14.0f, (float)(y + i * 36) - 6.0f, 652.0f, 34.0f, 16.0f);
+            selection_pill((float)x - 14.0f, (float)(y + i * 32) - 6.0f, 652.0f, 34.0f, 16.0f);
             ui_flush();
         }
 #endif
-        if (i == g_set_cursor) put(x - 6, y + i * 36, COL_TITLE, ">");
-        put(x + 24, y + i * 36, c, "%s", settings_label(i, label, sizeof label));
+        if (i == g_set_cursor) put(x - 6, y + i * 32, COL_TITLE, ">");
+        put(x + 24, y + i * 32, c, "%s", settings_label(i, label, sizeof label));
     }
 #ifndef UI_CLASSIC
     if (g_modern) {
@@ -1304,7 +1316,7 @@ static void draw_settings(void)
         ui_flush();
     }
 #endif
-    put(x, y + SET_COUNT * 36 + 4, COL_DIM, "%s", g_lang == LANG_AR ? "يسار / يمين للتغيير   B رجوع" : "A / Left / Right change   B back");
+    put(x, y + SET_COUNT * 32 + 4, COL_DIM, "%s", g_lang == LANG_AR ? "يسار / يمين للتغيير   B رجوع" : "A / Left / Right change   B back");
 }
 
 static void draw_pick(void)
@@ -1747,10 +1759,10 @@ static uint32_t accent_argb(uint32_t alpha) { return (alpha << 24) | ACCENTS[g_a
 #define C_PILL_GLOW (accent_argb(0x70))
 static const uint32_t C_GLASS = 0xD81B2233, C_GLASS_TINT = 0x14FFFFFF, C_GLASS_EDGE = 0x66FFFFFF, C_SHADOW = 0x78000000;
 
-static const int g_menu_icon[M_COUNT] = { ICON_COPY, ICON_MOVE, ICON_PASTE, ICON_TRASH, ICON_ZIP, ICON_ZIP, ICON_FILE, ICON_NEWFOLDER,
-    ICON_ALL, ICON_CLEAR, ICON_GLOBE, ICON_SOUND, ICON_CLOSE };
-static const uint32_t g_menu_icon_color[M_COUNT] = { 0xFF5AAAFF, 0xFF5AAAFF, 0xFFFFD60A, 0xFFFF6961, 0xFF30D158, 0xFF30D158, 0xFFBF5AF2,
-    0xFF64D2FF, 0xFF30D158, 0xFFFF9F0A, 0xFF5AAAFF, 0xFFBF5AF2, 0xFF8E96A3 };
+static const int g_menu_icon[M_COUNT] = { ICON_COPY, ICON_MOVE, ICON_PASTE, ICON_NEWFOLDER, ICON_ALL, ICON_CLEAR,
+    ICON_ZIP, ICON_ZIP, ICON_FILE, ICON_SOUND, ICON_GLOBE, ICON_TRASH, ICON_CLOSE };
+static const uint32_t g_menu_icon_color[M_COUNT] = { 0xFF5AAAFF, 0xFF5AAAFF, 0xFFFFD60A, 0xFF64D2FF, 0xFF30D158, 0xFFFF9F0A,
+    0xFF30D158, 0xFF30D158, 0xFFBF5AF2, 0xFFBF5AF2, 0xFF5AAAFF, 0xFFFF6961, 0xFF8E96A3 };
 
 static void selection_pill(float x, float y, float w, float h, float r)
 {
@@ -1789,6 +1801,25 @@ static void draw_intro_modern(void)
 }
 
 static void draw_now_playing(int x, int y);
+
+/* The menu's glass: a blue panel, lighter toward the right, a soft shadow, a bright top edge,
+ * and the small round button above its left corner with three dots. */
+static void menu_glass(float x, float y, float w, float h)
+{
+    ui_soft(x - 4.0f, y + 10.0f, w + 8.0f, h + 8.0f, 34.0f, 34.0f, 0x66000000);
+    ui_fill(x, y, w, h, 32.0f, 0xD8163C8C);
+    ui_soft(x + w * 0.45f, y - h * 0.35f, w * 1.1f, h * 1.7f, w * 0.5f, w * 0.55f, 0x6032A6F0);
+    ui_fill(x + 28.0f, y + 1.0f, w - 56.0f, 2.0f, 1.0f, 0x44FFFFFF);
+    ui_ring(x, y, w, h, 32.0f, 1.5f, 0x66FFFFFF);
+    /* the round button above the left corner */
+    const float bx = x + 8.0f, by = y - 46.0f, bd = 34.0f;
+    ui_soft(bx - 4.0f, by - 2.0f, bd + 8.0f, bd + 8.0f, bd * 0.5f + 4.0f, 10.0f, 0x44000000);
+    ui_fill(bx, by, bd, bd, bd * 0.5f, 0xCC163C8C);
+    ui_ring(bx, by, bd, bd, bd * 0.5f, 1.2f, 0x80FFFFFF);
+    for (int d = 0; d < 3; d++)
+        ui_fill(bx + bd * 0.5f - 2.0f, by + 8.0f + d * 8.0f, 4.0f, 4.0f, 2.0f, 0xEEFFFFFF);
+    ui_flush();
+}
 
 static int cover_index_of(const PlayerInfo *inf)
 {
@@ -1999,18 +2030,28 @@ static void draw_frame_modern(void)
     /* ---- a dialog over everything */
     if (g_mode == MODE_MENU) {
         const float x = 400, y = 96, w = 480, h = 528;
-        glass_panel(x, y, w, h, 30);
+        menu_glass(x, y, w, h);
         for (int i = 0; i < M_COUNT; i++) {
             float yy = y + 78 + (float)(i * MROW_H);
             if (i == g_menu_cursor)
                 selection_pill(x + 18, yy - 2, w - 36, 32, 16);
-            ui_icon(g_menu_icon[i], x + 36, yy + 1, (float)ICON_PX[g_icon_size], g_menu_icon_color[i]);
+            ui_icon(g_menu_icon[i], g_lang == LANG_AR ? x + w - 56.0f : x + 36.0f, yy + 1, (float)ICON_PX[g_icon_size], 0xFFE6ECF5);
+            /* the groups are split by a thin line, like the menus of the new systems */
+            if (i == M_NEWDIR || i == M_UNMARK || i == M_UNZIP || i == M_LANG)
+                ui_fill(x + 24, yy + MROW_H - 6, w - 48, 1, 0, 0x33FFFFFF);
         }
         ui_flush();
         put_centered(x + w / 2, (int)y + 28, COL_TITLE, T(S_MENU));
         for (int i = 0; i < M_COUNT; i++) {
             const char *label = i == M_SOUND ? (g_sound_on ? T(S_SOUND_ON) : T(S_SOUND_OFF)) : T(g_menu_text[i]);
-            put((int)x + 80, (int)(y + 78) + i * MROW_H + 4, COL_TEXT, "%s", label);
+            if (g_lang == LANG_AR) {
+                /* Arabic reads from the right: the text ends near the icon, which sits on the right edge */
+                const int ai = ui_arabic_find(label);
+                const int tw = ai >= 0 ? ui_arabic_width(ai) : 0;
+                put((int)(x + w) - 72 - tw, (int)(y + 78) + i * MROW_H + 4, COL_TEXT, "%s", label);
+            } else {
+                put((int)x + 80, (int)(y + 78) + i * MROW_H + 4, COL_TEXT, "%s", label);
+            }
         }
     } else if (g_mode == MODE_PASSWORD) {
         draw_password_panel();
