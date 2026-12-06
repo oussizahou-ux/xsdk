@@ -40,10 +40,11 @@ enum {
     TEXTURE_POSTER = 1,
     TEXTURE_COVER0 = 2,
     TEXTURE_BUTTON0 = 2 + COVER_COUNT,
-    TEXTURE_BACKGROUND = TEXTURE_BUTTON0 + 10,
+    TEXTURE_BACKGROUND = TEXTURE_BUTTON0 + BUTTON_COUNT,
     TEXTURE_FONT0 = TEXTURE_BACKGROUND + 1,
     TEXTURE_FLAG0 = TEXTURE_FONT0 + 3,
-    TEXTURE_ARABIC = TEXTURE_FLAG0 + FLAG_COUNT
+    TEXTURE_ARABIC = TEXTURE_FLAG0 + FLAG_COUNT,
+    TEXTURE_CUSTOM = TEXTURE_ARABIC + 1
 };
 
 static const uint32_t quad_indices[INDICES_PER_QUAD] = { 0, 1, 2, 2, 1, 3 };
@@ -69,6 +70,8 @@ typedef struct {
     XsdkTexture fonts[3];
     XsdkTexture flags[FLAG_COUNT];
     XsdkTexture arabic;
+    XsdkTexture custom_icon;
+    bool has_custom_icon;
     XsdkTexture buttons[BUTTON_COUNT];
     XsdkSamplerState sampler;
     XsdkShader vertex;
@@ -209,6 +212,8 @@ static void release(void)
     for (int i = 0; i < FLAG_COUNT; i++)
         xsdk_texture_free(&ui.flags[i]);
     xsdk_texture_free(&ui.arabic);
+    if (ui.has_custom_icon)
+        xsdk_texture_free(&ui.custom_icon);
     for (int i = 0; i < ui.bg_count; i++)
         xsdk_texture_free(&ui.bg[i]);
     xsdk_texture_free(&ui.poster);
@@ -268,6 +273,7 @@ static const XsdkTexture *texture_of(int which)
     if (which == TEXTURE_POSTER) return &ui.poster;
     if (which == TEXTURE_BACKGROUND) return &ui.bg[ui.bg_cur];
     if (which == TEXTURE_ARABIC) return &ui.arabic;
+    if (which == TEXTURE_CUSTOM) return &ui.custom_icon;
     if (which >= TEXTURE_FLAG0) return &ui.flags[which - TEXTURE_FLAG0];
     if (which >= TEXTURE_FONT0) return &ui.fonts[which - TEXTURE_FONT0];
     if (which >= TEXTURE_COVER0 && which < TEXTURE_BUTTON0) return &ui.covers[which - TEXTURE_COVER0];
@@ -669,4 +675,49 @@ void ui_arabic(int index, float x, float y, uint32_t argb)
     put_quad(x0, y0, x1, y1, color, e->x / aw, e->y / ah, (e->x + e->w) / aw, (e->y + e->h) / ah,
         (x0 + x1) * 0.5f, (y0 + y1) * 0.5f, e->w * 0.5f, e->h * 0.5f, 0.0f, 0.0f, 1.0f, 1.0f);
     ui_flush();
+}
+
+/* A button or picture drawn tinted by colour: the picture's own colours times the colour (white = as it is). */
+void ui_button_tint(int index, float x, float y, float size, uint32_t argb)
+{
+    if (!ui.open || index < 0 || index >= BUTTON_COUNT)
+        return;
+    const float color[4] = { channel(argb >> 16), channel(argb >> 8), channel(argb), channel(argb >> 24) };
+    use_texture(TEXTURE_BUTTON0 + index);
+    put_quad(x, y, x + size, y + size, color, 0.0f, 0.0f, 1.0f, 1.0f, x + size * 0.5f, y + size * 0.5f,
+        size * 0.5f, size * 0.5f, 0.0f, 0.0f, 1.0f, 3.0f);
+}
+
+/* The folder icon the user made from a picture: 64x64 RGBA with its background cut out. */
+bool ui_custom_icon_set(const uint8_t *rgba64)
+{
+    if (!ui.open || !rgba64)
+        return false;
+    if (ui.has_custom_icon) {
+        xsdk_texture_free(&ui.custom_icon);
+        ui.has_custom_icon = false;
+    }
+    NTSTATUS st = xsdk_texture_create(&ui.custom_icon, XSDK_FORMAT_R8G8B8A8, 64, 64, 1, true);
+    if (!NT_SUCCESS(st))
+        return false;
+    xsdk_texture_upload(&ui.custom_icon, 0, rgba64, 64 * 4);
+    xsdk_gpu_invalidate(ui.custom_icon.address, ui.custom_icon.size_bytes);
+    ui.has_custom_icon = true;
+    return true;
+}
+
+bool ui_has_custom_icon(void)
+{
+    return ui.has_custom_icon;
+}
+
+/* Draws the custom icon tinted by argb (white = its own colours). */
+void ui_custom_icon(float x, float y, float size, uint32_t argb)
+{
+    if (!ui.open || !ui.has_custom_icon)
+        return;
+    const float color[4] = { channel(argb >> 16), channel(argb >> 8), channel(argb), channel(argb >> 24) };
+    use_texture(TEXTURE_CUSTOM);
+    put_quad(x, y, x + size, y + size, color, 0.0f, 0.0f, 1.0f, 1.0f, x + size * 0.5f, y + size * 0.5f,
+        size * 0.5f, size * 0.5f, 0.0f, 0.0f, 1.0f, 3.0f);
 }

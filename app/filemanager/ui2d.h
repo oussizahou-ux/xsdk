@@ -61,6 +61,11 @@ const char *ui_cover_name(int index);
 int ui_button_count(void);
 void ui_cover(int index, float x, float y, float size, float radius, float alpha);
 void ui_button(int index, float x, float y, float size, float alpha);
+void ui_button_tint(int index, float x, float y, float size, uint32_t argb);
+/* The folder icon made from a picture (64x64 RGBA). */
+bool ui_custom_icon_set(const uint8_t *rgba64);
+bool ui_has_custom_icon(void);
+void ui_custom_icon(float x, float y, float size, uint32_t argb);
 
 #ifdef __cplusplus
 }

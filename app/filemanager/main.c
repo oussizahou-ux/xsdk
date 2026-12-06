@@ -114,7 +114,12 @@ static int g_font = 0;                        /* 0 built-in, 1 sans, 2 mono, 3 s
 static int g_bg = 0;                          /* the default background: 0..3 */
 static const int ICON_PX[3] = { 20, 24, 32 };
 static int g_set_cursor;
-enum { SET_LANG, SET_SOUND, SET_WALL, SET_ICONS, SET_FONT, SET_BG, SET_ACCENT, SET_CLOSE, SET_COUNT };
+enum { SET_LANG, SET_SOUND, SET_WALL, SET_ICONS, SET_FONT, SET_BG, SET_ACCENT, SET_FOLDER, SET_FOLDER_COLOR, SET_VIEW, SET_CLOSE, SET_COUNT };
+static int g_folder_style = 0;                /* 0 default icon, 1 the FLO picture, 2 the picture the user made */
+static int g_view_grid = 0;                   /* 0 list, 1 tiles (the folders as big tiles, like Windows) */
+enum { GRID_COLS = 4, GRID_ROWS = 3, TILE_W = 280, TILE_H = 150, GRID_X = 60, GRID_Y = 136 };
+static int g_folder_color = 0;                /* 0 blue, 1 green, 2 purple, 3 orange, 4 white */
+static const uint32_t FOLDER_COLORS[5] = { 0xFF64D2FF, 0xFF30D158, 0xFFBF5AF2, 0xFFFF9F0A, 0xFFFFFFFF };
 #include "arabic_text.h"
 static bool g_modern;                        /* the glass look is on: the shapes could be drawn */
 static const char *ar_or_en(int id)
@@ -387,8 +392,13 @@ static void config_load(void)
             g_lang = LANG_ES;
         return;
     }
-    int lang = 0, sound = 1, icons = 1, accent = 0, font = 0, bg = 0;
-    const int got = fscanf(f, "lang=%d sound=%d icon=%d accent=%d font=%d bg=%d", &lang, &sound, &icons, &accent, &font, &bg);
+    int lang = 0, sound = 1, icons = 1, accent = 0, font = 0, bg = 0, fstyle = 0, fcolor = 0, view = 0;
+    const int got = fscanf(f, "lang=%d sound=%d icon=%d accent=%d font=%d bg=%d folder=%d fcolor=%d view=%d", &lang, &sound, &icons, &accent, &font, &bg, &fstyle, &fcolor, &view);
+    if (got >= 9) g_view_grid = view ? 1 : 0;
+    if (got >= 8) {
+        if (fstyle >= 0 && fstyle <= 2) g_folder_style = fstyle;
+        if (fcolor >= 0 && fcolor < 5) g_folder_color = fcolor;
+    }
     if (got >= 6) {
         if (font >= 0 && font < 4) g_font = font;
         if (bg >= 0 && bg < 4) g_bg = bg;
@@ -410,7 +420,7 @@ static void config_save(void)
     FILE *f = fopen(CONFIG_PATH, "w");
     if (!f)
         return;
-    fprintf(f, "lang=%d sound=%d icon=%d accent=%d font=%d bg=%d\n", g_lang, g_sound_on ? 1 : 0, g_icon_size, g_accent, g_font, g_bg);
+    fprintf(f, "lang=%d sound=%d icon=%d accent=%d font=%d bg=%d folder=%d fcolor=%d view=%d\n", g_lang, g_sound_on ? 1 : 0, g_icon_size, g_accent, g_font, g_bg, g_folder_style, g_folder_color, g_view_grid);
     fclose(f);
 }
 
@@ -939,6 +949,15 @@ static void menu_run(MenuItem m)
 
 static void clamp_cursor(Browser *b)
 {
+    if (g_view_grid) {
+        if (b->cursor >= b->count) b->cursor = b->count - 1;
+        if (b->cursor < 0) b->cursor = 0;
+        const int row = b->cursor / GRID_COLS, top_row = b->top / GRID_COLS;
+        if (row < top_row) b->top = row * GRID_COLS;
+        if (row >= top_row + GRID_ROWS) b->top = (row - GRID_ROWS + 1) * GRID_COLS;
+        if (b->top < 0) b->top = 0;
+        return;
+    }
     if (b->cursor >= b->count)
         b->cursor = b->count - 1;
     if (b->cursor < 0)
@@ -1051,6 +1070,22 @@ static bool wallpaper_apply(const char *path)
 
 static void pick_update(const Pad *p)
 {
+#ifndef UI_CLASSIC
+    if (p->pressed & PAD_X && g_pick.count && !g_pick.list[g_pick.cursor].is_dir) {
+        static uint8_t icon[64 * 64 * 4];
+        char full[FO_PATH];
+        if (fo_join(full, sizeof full, g_pick.path, g_pick.list[g_pick.cursor].name) == FO_OK &&
+            wallpaper_decode_icon(full, icon) == 0 && ui_custom_icon_set(icon)) {
+            g_folder_style = 2;
+            config_save();
+            set_status(COL_MARK, "%s", T(S_DONE));
+            sfx(SFX_DONE);
+        } else {
+            set_status(COL_ERR, "%s", T(S_FAILED));
+            sfx(SFX_ERROR);
+        }
+    }
+#endif
     if (p->pressed & PAD_UP && g_pick.count) {
         g_pick.cursor = g_pick.cursor > 0 ? g_pick.cursor - 1 : g_pick.count - 1;
         sfx(SFX_MOVE);
@@ -1069,8 +1104,9 @@ static void pick_update(const Pad *p)
             sfx(SFX_SELECT);
         } else {
             char full[FO_PATH];
-            if (fo_join(full, sizeof full, g_pick.path, e->name) == FO_OK && wallpaper_apply(full))
-                g_mode = MODE_BROWSE;
+            /* the picker stays open: pick more pictures, B or Y goes back */
+            if (fo_join(full, sizeof full, g_pick.path, e->name) == FO_OK)
+                wallpaper_apply(full);
         }
     }
     if (p->pressed & PAD_B) {
@@ -1136,6 +1172,13 @@ static const char *settings_label(int item, char *buf, size_t cap)
         snprintf(buf, cap, "%s: %s", g_lang == LANG_ES ? "Fondo" : g_lang == LANG_TN ? "Fond" : "Background", bgs[g_bg]);
         break;
     }
+    case SET_FOLDER: snprintf(buf, cap, "Folder style: %s", g_folder_style == 2 ? "Mine" : g_folder_style ? "FLO" : "Default"); break;
+    case SET_VIEW: snprintf(buf, cap, "View: %s", g_view_grid ? "Tiles" : "List"); break;
+    case SET_FOLDER_COLOR: {
+        static const char *const fc[5] = { "Blue", "Green", "Purple", "Orange", "White" };
+        snprintf(buf, cap, "Folder colour: %s", fc[g_folder_color]);
+        break;
+    }
     case SET_ACCENT:
         if (g_lang == LANG_AR) {
             static const char *const acc_ar[4] = { "لون التمييز: أزرق", "لون التمييز: أخضر", "لون التمييز: بنفسجي", "لون التمييز: برتقالي" };
@@ -1166,6 +1209,9 @@ static void settings_update(const Pad *p)
             break;
         case SET_ICONS: g_icon_size = (g_icon_size + dir + 3) % 3; config_save(); break;
         case SET_ACCENT: g_accent = (g_accent + dir + 4) % 4; config_save(); break;
+        case SET_FOLDER: g_folder_style = (g_folder_style + dir + 3) % 3; config_save(); break;
+        case SET_VIEW: g_view_grid = !g_view_grid; config_save(); break;
+        case SET_FOLDER_COLOR: g_folder_color = (g_folder_color + dir + 5) % 5; config_save(); break;
         case SET_FONT: g_font = (g_font + dir + 4) % 4; config_save(); break;
         case SET_BG:
             g_bg = (g_bg + dir + 4) % 4;
@@ -1188,7 +1234,7 @@ static void draw_settings(void)
     const int x = 300, y = 170;
 #ifndef UI_CLASSIC
     if (g_modern) {
-        glass_panel((float)x - 20.0f, (float)y - 60.0f, 680.0f, 400.0f, 26.0f);
+        glass_panel((float)x - 20.0f, (float)y - 60.0f, 680.0f, 500.0f, 26.0f);
         ui_flush();
     } else
 #endif
@@ -1202,12 +1248,12 @@ static void draw_settings(void)
         const uint32_t c = i == g_set_cursor ? COL_TITLE : COL_TEXT;
 #ifndef UI_CLASSIC
         if (g_modern && i == g_set_cursor) {
-            selection_pill((float)x - 14.0f, (float)(y + i * 40) - 6.0f, 652.0f, 34.0f, 16.0f);
+            selection_pill((float)x - 14.0f, (float)(y + i * 36) - 6.0f, 652.0f, 34.0f, 16.0f);
             ui_flush();
         }
 #endif
-        if (i == g_set_cursor) put(x - 6, y + i * 40, COL_TITLE, ">");
-        put(x + 24, y + i * 40, c, "%s", settings_label(i, label, sizeof label));
+        if (i == g_set_cursor) put(x - 6, y + i * 36, COL_TITLE, ">");
+        put(x + 24, y + i * 36, c, "%s", settings_label(i, label, sizeof label));
     }
 #ifndef UI_CLASSIC
     if (g_modern) {
@@ -1217,12 +1263,18 @@ static void draw_settings(void)
         ui_flush();
     }
 #endif
-    put(x, y + (SET_COUNT - 1) * 40 + 40, COL_DIM, "%s", g_lang == LANG_AR ? "يسار / يمين للتغيير   B رجوع" : "A / Left / Right change   B back");
+    put(x, y + SET_COUNT * 36 + 4, COL_DIM, "%s", g_lang == LANG_AR ? "يسار / يمين للتغيير   B رجوع" : "A / Left / Right change   B back");
 }
 
 static void draw_pick(void)
 {
     const int x = 60, y = 150;
+#ifndef UI_CLASSIC
+    if (g_modern) {
+        glass_panel(40.0f, 96.0f, 1200.0f, 540.0f, 26.0f);
+        ui_flush();
+    } else
+#endif
     {
         const Panel bg = { 40, 96, 120, 28 };   /* a solid panel over the list, so nothing shows through */
         panel_draw(&bg);
@@ -1236,7 +1288,6 @@ static void draw_pick(void)
         const uint32_t c = i == g_pick.cursor ? COL_TITLE : (e->is_dir ? COL_DIR : COL_TEXT);
         put(x, y + i * CELL_H, c, "%s %s%s", i == g_pick.cursor ? ">" : " ", e->name, e->is_dir ? "/" : "");
     }
-    put(x, SCREEN_H - 62, COL_DIM, "A choose   B back   Y close");
 }
 
 static void kb_open(const char *archive, const char *dest, int wrong)
@@ -1407,6 +1458,19 @@ static void update(const Pad *p0)
 
     switch (g_mode) {
     case MODE_BROWSE:
+        if (g_view_grid && g_b.count) {
+            if (p->pressed & PAD_UP && g_b.cursor >= GRID_COLS) g_b.cursor -= GRID_COLS;
+            if (p->pressed & PAD_DOWN && g_b.cursor + GRID_COLS < g_b.count) g_b.cursor += GRID_COLS;
+            if (p->pressed & PAD_LEFT && g_b.cursor > 0) g_b.cursor--;
+            if (p->pressed & PAD_RIGHT && g_b.cursor + 1 < g_b.count) g_b.cursor++;
+            if (p->pressed & (PAD_UP | PAD_DOWN | PAD_LEFT | PAD_RIGHT)) sfx(SFX_MOVE);
+            clamp_cursor(&g_b);
+            if (p->pressed & PAD_A) {
+                const FoEntry *e = &g_b.list[g_b.cursor];
+                if (e->is_dir) { enter_dir(&g_b, e->name); sfx(SFX_SELECT); }
+            }
+            break;
+        }
         if (p->pressed & PAD_UP && g_b.count) {
             g_b.cursor = g_b.cursor > 0 ? g_b.cursor - 1 : g_b.count - 1;
             sfx(SFX_MOVE);
@@ -1748,8 +1812,55 @@ static void draw_help_bar_modern(int y)
     }
 }
 
+/* The tiles view: the items as big tiles in a grid, folders with their picture. */
+static void draw_tiles_modern(const Browser *b)
+{
+    for (int r = 0; r < GRID_ROWS; r++)
+        for (int c = 0; c < GRID_COLS; c++) {
+            const int i = b->top + r * GRID_COLS + c;
+            if (i >= b->count)
+                return;
+            const FoEntry *e = &b->list[i];
+            const float x = (float)(GRID_X + c * (TILE_W + 16)), y = (float)(GRID_Y + r * (TILE_H + 14));
+            ui_fill(x, y, (float)TILE_W, (float)TILE_H, 18.0f, 0x40141A26);
+            if (i == b->cursor)
+                selection_pill(x, y, (float)TILE_W, (float)TILE_H, 18.0f);
+            if (e->is_dir) {
+                const float s = 96.0f, ix = x + (TILE_W - s) / 2.0f, iy = y + 14.0f;
+                if (g_folder_style == 2 && ui_has_custom_icon())
+                    ui_custom_icon(ix, iy, s, 0xFFFFFFFF);
+                else if (g_folder_style == 1)
+                    ui_button_tint(10, ix, iy, s, FOLDER_COLORS[g_folder_color]);
+                else
+                    ui_icon(ICON_FOLDER, ix, iy, s, FOLDER_COLORS[g_folder_color]);
+            } else {
+                ui_icon(ICON_FILE, x + (TILE_W - 64.0f) / 2.0f, y + 16.0f, 64.0f, 0xFFDCE1EA);
+            }
+        }
+    ui_flush();
+}
+
+static void draw_tiles_text(const Browser *b)
+{
+    for (int r = 0; r < GRID_ROWS; r++)
+        for (int c = 0; c < GRID_COLS; c++) {
+            const int i = b->top + r * GRID_COLS + c;
+            if (i >= b->count)
+                return;
+            const FoEntry *e = &b->list[i];
+            const int x = GRID_X + c * (TILE_W + 16), y = GRID_Y + r * (TILE_H + 14);
+            char name[64];
+            snprintf(name, sizeof name, "%.30s%s", e->name, e->is_dir ? "/" : "");
+            uint32_t tw, th;
+            xsdk_text_measure(name, 1, &tw, &th);
+            put(x + (TILE_W - (int)tw) / 2, y + TILE_H - 30, e->is_dir ? COL_DIR : COL_TEXT, "%s", name);
+        }
+}
+
 static void draw_frame_modern(void)
 {
+    ui_fill(0, 0, 1280, 720, 0, 0xFF000000);   /* clear: nothing from the last frame stays */
+    ui_flush();
     if (g_intro_frames > 0) {
         draw_intro_modern();
         g_intro_frames--;
@@ -1763,7 +1874,9 @@ static void draw_frame_modern(void)
     else
         ui_wallpaper();
     ui_fill(MLIST_X, 124, MLIST_W, 1, 0, 0x26FFFFFF);
-    for (int row = 0; row < g_list_rows; row++) {
+    if (g_view_grid)
+        draw_tiles_modern(b);
+    for (int row = 0; row < (g_view_grid ? 0 : g_list_rows); row++) {
         int i = b->top + row;
         if (i >= b->count)
             break;
@@ -1775,8 +1888,14 @@ static void draw_frame_modern(void)
         if (i == b->cursor)
             selection_pill(MLIST_X - 8, y, MLIST_W + 16, ph, MPILL_R);
         int icon = b->marked[i] ? ICON_ALL : (e->is_dir ? ICON_FOLDER : ICON_FILE);
-        uint32_t color = b->marked[i] ? 0xFF30D158 : (e->is_dir ? 0xFF64D2FF : 0xFFDCE1EA);
-        ui_icon(icon, MLIST_X + 6, y + (ph - (float)ICON_PX[g_icon_size]) / 2.0f, (float)ICON_PX[g_icon_size], color);
+        uint32_t color = b->marked[i] ? 0xFF30D158 : (e->is_dir ? FOLDER_COLORS[g_folder_color] : 0xFFDCE1EA);
+        const float isz = (float)ICON_PX[g_icon_size];
+        if (e->is_dir && !b->marked[i] && g_folder_style == 2 && ui_has_custom_icon())
+            ui_custom_icon(MLIST_X + 6, y + (ph - isz) / 2.0f, isz, 0xFFFFFFFF);
+        else if (e->is_dir && !b->marked[i] && g_folder_style == 1)
+            ui_button_tint(10, MLIST_X + 6, y + (ph - isz) / 2.0f, isz, FOLDER_COLORS[g_folder_color]);
+        else
+            ui_icon(icon, MLIST_X + 6, y + (ph - isz) / 2.0f, isz, color);
     }
     ui_fill(MLIST_X, 650, MLIST_W, 46, 23, 0x40141A26);
     ui_ring(MLIST_X, 650, MLIST_W, 46, 23, 1.5f, 0x38FFFFFF);
@@ -1794,7 +1913,9 @@ static void draw_frame_modern(void)
         put(MLIST_X + MLIST_W - 120, 92, COL_DIM, "%d / %d", b->cursor + 1, b->count);
     if (b->count == 0)
         put(MLIST_X + 40, MLIST_Y + 6, COL_DIM, "%s", T(S_EMPTY));
-    for (int row = 0; row < g_list_rows; row++) {
+    if (g_view_grid)
+        draw_tiles_text(b);
+    for (int row = 0; row < (g_view_grid ? 0 : g_list_rows); row++) {
         int i = b->top + row;
         if (i >= b->count)
             break;
@@ -1892,7 +2013,7 @@ static void draw_intro(void)
 
 static void draw_now_playing(int x, int y)
 {
-    if (!player_active() || (g_modern && g_card_frames > 0))
+    if (!player_active() || (g_modern && g_card_frames > 0) || g_mode == MODE_PICK_WALL || g_mode == MODE_SETTINGS)
         return;
     const PlayerInfo inf = player_info();
     const uint32_t pos = player_position_seconds();

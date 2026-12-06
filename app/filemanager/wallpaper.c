@@ -150,3 +150,45 @@ int wallpaper_decode_anim(const char *path, WallFrame *frames, int max)
     count = (int)k.kept;
     return count;
 }
+
+/* A picture as a folder icon: the first frame of a PNG or GIF, 64x64 RGBA, its background removed. */
+int wallpaper_decode_icon(const char *path, uint8_t *rgba64)
+{
+    WallFrame fr[1];
+    /* the picture as a 640x360 frame is not what an icon needs: decode the full picture here */
+    FILE *f = fopen(path, "rb");
+    if (!f) return WALL_ERR_OPEN;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (n <= 0) { fclose(f); return WALL_ERR_OPEN; }
+    uint8_t *data = (uint8_t *)malloc((size_t)n);
+    if (!data) { fclose(f); return WALL_ERR_NOMEM; }
+    if (fread(data, 1, (size_t)n, f) != (size_t)n) { free(data); fclose(f); return WALL_ERR_OPEN; }
+    fclose(f);
+    uint8_t *full = NULL;
+    uint32_t fw = 0, fh = 0;
+    int rc = 0;
+    if (n >= 8 && !memcmp(data, "\x89PNG\r\n\x1a\n", 8)) {
+        rc = png_decode(data, (size_t)n, &full, &fw, &fh);
+        if (rc) { free(data); return WALL_PNG + rc; }
+    } else if (n >= 6 && !memcmp(data, "GIF8", 4)) {
+        GifAnim a;
+        rc = gif_decode(data, (size_t)n, &a);
+        if (rc) { free(data); return WALL_GIF + rc; }
+        fw = a.width; fh = a.height;
+        full = (uint8_t *)malloc((size_t)fw * fh * 4);
+        if (!full) { gif_free(&a); free(data); return WALL_ERR_NOMEM; }
+        memcpy(full, a.frames[0], (size_t)fw * fh * 4);
+        gif_free(&a);
+    } else {
+        free(data);
+        return WALL_ERR_DAMAGED;
+    }
+    free(data);
+    (void)fr;
+    picture_to_rgba(full, fw, fh, rgba64, 64, 64);
+    free(full);
+    picture_cut_background(rgba64, 64, 64, 40);
+    return 0;
+}
