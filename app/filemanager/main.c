@@ -23,6 +23,9 @@
 
 #include "fileops.h"
 #include "player.h"
+#ifdef PLAYER_XSDK
+#include "xsdk/xam.h"
+#endif
 #include "music.h"
 #include "wallpaper.h"
 #ifndef UI_CLASSIC
@@ -114,7 +117,7 @@ static int g_font = 0;                        /* 0 built-in, 1 sans, 2 mono, 3 s
 static int g_bg = 0;                          /* the default background: 0..3 */
 static const int ICON_PX[3] = { 20, 24, 32 };
 static int g_set_cursor;
-enum { SET_LANG, SET_SOUND, SET_WALL, SET_ICONS, SET_FONT, SET_BG, SET_ACCENT, SET_FOLDER, SET_FOLDER_COLOR, SET_VIEW, SET_CLOSE, SET_COUNT };
+enum { SET_LANG, SET_SOUND, SET_SOUNDSET, SET_WALL, SET_ICONS, SET_FONT, SET_BG, SET_ACCENT, SET_FOLDER, SET_FOLDER_COLOR, SET_VIEW, SET_CLOSE, SET_COUNT };
 static int g_folder_style = 0;                /* 0 default icon, 1 the FLO picture, 2 the picture the user made */
 static int g_view_grid = 0;                   /* 0 list, 1 tiles (the folders as big tiles, like Windows) */
 enum { GRID_COLS = 4, GRID_ROWS = 3, TILE_W = 280, TILE_H = 150, GRID_X = 60, GRID_Y = 136 };
@@ -258,6 +261,37 @@ static const Note k_intro[]  = { { 392, 90 }, { 523, 90 }, { 659, 90 }, { 784, 2
 
 static const Note *const g_sfx_seq[SFX_COUNT] = { k_move, k_select, k_back, k_mark, k_done, k_error, k_intro };
 
+/* Sound sets, chosen in the settings: the tones of each effect. Written for this app. */
+static const Note s_ios_move[] = { { 2100, 10 }, { 0, 0 } };
+static const Note s_ios_select[] = { { 1568, 22 }, { 2093, 30 }, { 0, 0 } };
+static const Note s_ios_back[] = { { 1319, 22 }, { 988, 30 }, { 0, 0 } };
+static const Note s_ios_mark[] = { { 1760, 18 }, { 0, 0 } };
+static const Note s_ios_done[] = { { 1568, 40 }, { 2093, 40 }, { 2637, 80 }, { 0, 0 } };
+static const Note s_ios_error[] = { { 330, 60 }, { 0, 20 }, { 330, 60 }, { 0, 0 } };
+static const Note s_ios_intro[] = { { 1319, 60 }, { 1568, 60 }, { 2093, 60 }, { 2637, 140 }, { 0, 0 } };
+static const Note s_win_move[] = { { 880, 12 }, { 0, 0 } };
+static const Note s_win_select[] = { { 523, 60 }, { 784, 90 }, { 0, 0 } };
+static const Note s_win_back[] = { { 784, 60 }, { 523, 90 }, { 0, 0 } };
+static const Note s_win_mark[] = { { 1046, 40 }, { 0, 0 } };
+static const Note s_win_done[] = { { 659, 90 }, { 784, 90 }, { 1046, 180 }, { 0, 0 } };
+static const Note s_win_error[] = { { 311, 120 }, { 0, 30 }, { 233, 240 }, { 0, 0 } };
+static const Note s_win_intro[] = { { 523, 120 }, { 659, 120 }, { 784, 120 }, { 1046, 300 }, { 0, 0 } };
+static const Note s_ps_move[] = { { 1500, 8 }, { 0, 0 } };
+static const Note s_ps_select[] = { { 1200, 26 }, { 1800, 34 }, { 0, 0 } };
+static const Note s_ps_back[] = { { 900, 26 }, { 600, 34 }, { 0, 0 } };
+static const Note s_ps_mark[] = { { 1350, 22 }, { 0, 0 } };
+static const Note s_ps_done[] = { { 1200, 46 }, { 1500, 46 }, { 1800, 46 }, { 2400, 120 }, { 0, 0 } };
+static const Note s_ps_error[] = { { 260, 90 }, { 0, 25 }, { 200, 120 }, { 0, 0 } };
+static const Note s_ps_intro[] = { { 1200, 70 }, { 1500, 70 }, { 1800, 70 }, { 2400, 180 }, { 0, 0 } };
+enum { SOUNDSET_DEFAULT, SOUNDSET_IOS, SOUNDSET_WINDOWS, SOUNDSET_PS, SOUNDSET_COUNT };
+static const Note *const g_sfx_sets[SOUNDSET_COUNT][SFX_COUNT] = {
+    { k_move, k_select, k_back, k_mark, k_done, k_error, k_intro },
+    { s_ios_move, s_ios_select, s_ios_back, s_ios_mark, s_ios_done, s_ios_error, s_ios_intro },
+    { s_win_move, s_win_select, s_win_back, s_win_mark, s_win_done, s_win_error, s_win_intro },
+    { s_ps_move, s_ps_select, s_ps_back, s_ps_mark, s_ps_done, s_ps_error, s_ps_intro },
+};
+static int g_sound_set = SOUNDSET_DEFAULT;
+
 static volatile int g_sfx_request = -1;             /* written by the UI, read by the audio thread */
 static volatile int g_audio_quit;
 static pthread_t g_audio_thread;
@@ -286,7 +320,7 @@ typedef struct {
 
 static void voice_start(Voice *v, int kind)
 {
-    v->seq = g_sfx_seq[kind];
+    v->seq = g_sfx_sets[g_sound_set][kind];
     v->index = 0;
     v->left = 0;
     v->total = 0;
@@ -392,9 +426,10 @@ static void config_load(void)
             g_lang = LANG_ES;
         return;
     }
-    int lang = 0, sound = 1, icons = 1, accent = 0, font = 0, bg = 0, fstyle = 0, fcolor = 0, view = 0;
-    const int got = fscanf(f, "lang=%d sound=%d icon=%d accent=%d font=%d bg=%d folder=%d fcolor=%d view=%d", &lang, &sound, &icons, &accent, &font, &bg, &fstyle, &fcolor, &view);
+    int lang = 0, sound = 1, icons = 1, accent = 0, font = 0, bg = 0, fstyle = 0, fcolor = 0, view = 0, sset = 0;
+    const int got = fscanf(f, "lang=%d sound=%d icon=%d accent=%d font=%d bg=%d folder=%d fcolor=%d view=%d sset=%d", &lang, &sound, &icons, &accent, &font, &bg, &fstyle, &fcolor, &view, &sset);
     if (got >= 9) g_view_grid = view ? 1 : 0;
+    if (got >= 10 && sset >= 0 && sset < SOUNDSET_COUNT) g_sound_set = sset;
     if (got >= 8) {
         if (fstyle >= 0 && fstyle <= 2) g_folder_style = fstyle;
         if (fcolor >= 0 && fcolor < 5) g_folder_color = fcolor;
@@ -420,7 +455,7 @@ static void config_save(void)
     FILE *f = fopen(CONFIG_PATH, "w");
     if (!f)
         return;
-    fprintf(f, "lang=%d sound=%d icon=%d accent=%d font=%d bg=%d folder=%d fcolor=%d view=%d\n", g_lang, g_sound_on ? 1 : 0, g_icon_size, g_accent, g_font, g_bg, g_folder_style, g_folder_color, g_view_grid);
+    fprintf(f, "lang=%d sound=%d icon=%d accent=%d font=%d bg=%d folder=%d fcolor=%d view=%d sset=%d\n", g_lang, g_sound_on ? 1 : 0, g_icon_size, g_accent, g_font, g_bg, g_folder_style, g_folder_color, g_view_grid, g_sound_set);
     fclose(f);
 }
 
@@ -1174,6 +1209,11 @@ static const char *settings_label(int item, char *buf, size_t cap)
     }
     case SET_FOLDER: snprintf(buf, cap, "Folder style: %s", g_folder_style == 2 ? "Mine" : g_folder_style ? "FLO" : "Default"); break;
     case SET_VIEW: snprintf(buf, cap, "View: %s", g_view_grid ? "Tiles" : "List"); break;
+    case SET_SOUNDSET: {
+        static const char *const names[SOUNDSET_COUNT] = { "Default", "iOS style", "Windows style", "PS style" };
+        snprintf(buf, cap, "Sounds: %s", names[g_sound_set]);
+        break;
+    }
     case SET_FOLDER_COLOR: {
         static const char *const fc[5] = { "Blue", "Green", "Purple", "Orange", "White" };
         snprintf(buf, cap, "Folder colour: %s", fc[g_folder_color]);
@@ -1211,6 +1251,7 @@ static void settings_update(const Pad *p)
         case SET_ACCENT: g_accent = (g_accent + dir + 4) % 4; config_save(); break;
         case SET_FOLDER: g_folder_style = (g_folder_style + dir + 3) % 3; config_save(); break;
         case SET_VIEW: g_view_grid = !g_view_grid; config_save(); break;
+        case SET_SOUNDSET: g_sound_set = (g_sound_set + dir + SOUNDSET_COUNT) % SOUNDSET_COUNT; config_save(); sfx(SFX_SELECT); break;
         case SET_FOLDER_COLOR: g_folder_color = (g_folder_color + dir + 5) % 5; config_save(); break;
         case SET_FONT: g_font = (g_font + dir + 4) % 4; config_save(); break;
         case SET_BG:
@@ -1382,6 +1423,12 @@ static void update_password(const Pad *p)
     }
 }
 
+static bool is_xex(const char *name)
+{
+    const size_t l = strlen(name);
+    return l > 4 && !strcasecmp(name + l - 4, ".xex");
+}
+
 static bool is_wav(const char *name)
 {
     const size_t l = strlen(name);
@@ -1458,26 +1505,22 @@ static void update(const Pad *p0)
 
     switch (g_mode) {
     case MODE_BROWSE:
+        /* the tiles move by the grid; the list moves by one row. Every other button works in both. */
         if (g_view_grid && g_b.count) {
             if (p->pressed & PAD_UP && g_b.cursor >= GRID_COLS) g_b.cursor -= GRID_COLS;
             if (p->pressed & PAD_DOWN && g_b.cursor + GRID_COLS < g_b.count) g_b.cursor += GRID_COLS;
             if (p->pressed & PAD_LEFT && g_b.cursor > 0) g_b.cursor--;
             if (p->pressed & PAD_RIGHT && g_b.cursor + 1 < g_b.count) g_b.cursor++;
             if (p->pressed & (PAD_UP | PAD_DOWN | PAD_LEFT | PAD_RIGHT)) sfx(SFX_MOVE);
-            clamp_cursor(&g_b);
-            if (p->pressed & PAD_A) {
-                const FoEntry *e = &g_b.list[g_b.cursor];
-                if (e->is_dir) { enter_dir(&g_b, e->name); sfx(SFX_SELECT); }
+        } else {
+            if (p->pressed & PAD_UP && g_b.count) {
+                g_b.cursor = g_b.cursor > 0 ? g_b.cursor - 1 : g_b.count - 1;
+                sfx(SFX_MOVE);
             }
-            break;
-        }
-        if (p->pressed & PAD_UP && g_b.count) {
-            g_b.cursor = g_b.cursor > 0 ? g_b.cursor - 1 : g_b.count - 1;
-            sfx(SFX_MOVE);
-        }
-        if (p->pressed & PAD_DOWN && g_b.count) {
-            g_b.cursor = g_b.cursor + 1 < g_b.count ? g_b.cursor + 1 : 0;
-            sfx(SFX_MOVE);
+            if (p->pressed & PAD_DOWN && g_b.count) {
+                g_b.cursor = g_b.cursor + 1 < g_b.count ? g_b.cursor + 1 : 0;
+                sfx(SFX_MOVE);
+            }
         }
         clamp_cursor(&g_b);
         if (p->pressed & PAD_A && g_b.count) {
@@ -1487,6 +1530,18 @@ static void update(const Pad *p0)
                 sfx(SFX_SELECT);
             } else if (is_wav(e->name) && g_b.path[0]) {
                 start_music_from_folder(&g_b);
+            } else if (is_xex(e->name) && g_b.path[0]) {
+                char full[FO_PATH];
+                if (fo_join(full, sizeof full, g_b.path, e->name) == FO_OK) {
+#ifdef PLAYER_XSDK
+                    /* the app ends here and the .xex starts; it comes back through the dashboard */
+                    xsdk_launch(full, NULL, 0);
+                    set_status(COL_ERR, "%s", T(S_FAILED));
+#else
+                    set_status(COL_DIM, "%s", "Starting a program works on the console");
+#endif
+                    sfx(SFX_ERROR);
+                }
             }
         }
         if (p->pressed & PAD_B) {
