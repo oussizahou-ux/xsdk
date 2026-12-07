@@ -51,7 +51,7 @@ jobs:
         run: |
           set -euxo pipefail
           if [ -f "$HOME/mbedtls-xenon-install/lib/libmbedtls.a" ]; then echo "mbedtls already built"; exit 0; fi
-          git clone --depth 1 --branch xenon https://github.com/xenosworks/mbedtls-xenon.git ~/mbedtls-xenon
+          git clone --depth 1 --recurse-submodules --shallow-submodules --branch xenon https://github.com/xenosworks/mbedtls-xenon.git ~/mbedtls-xenon
           cmake -S ~/mbedtls-xenon -B ~/mbedtls-xenon/build -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/xsdk.cmake" \
             -DXSDK_TOOLCHAIN="$HOME/xsdk-gcc" \
