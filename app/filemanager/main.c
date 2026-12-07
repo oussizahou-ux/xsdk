@@ -1854,25 +1854,36 @@ static void draw_card_modern(void)
         return;
     const PlayerInfo inf = player_info();
     const uint32_t pos = player_position_seconds();
-    const float x = 840.0f, y = 16.0f, w = 420.0f, h = 104.0f;
-    glass_panel(x, y, w, h, 22.0f);
+    /* the light card of the new look: the round cover sticks out of its left edge */
+    const float x = 800.0f, y = 14.0f, w = 440.0f, h = 118.0f;
+    const float cx = x + 58.0f;                       /* the card's left edge, the cover overlaps it */
+    const float cw = w - 58.0f;
+    ui_soft(cx + 4.0f, y + 10.0f, cw - 8.0f, h - 6.0f, 26.0f, 26.0f, 0x44000000);   /* shadow */
+    ui_fill(cx, y, cw, h, 26.0f, 0xF7FFFFFF);
     const int idx = cover_index_of(&inf);
+    const float cs = 112.0f, cvx = x - 2.0f, cvy = y + (h - cs) / 2.0f;
+    ui_soft(cvx + 4.0f, cvy + 8.0f, cs - 8.0f, cs - 8.0f, cs * 0.5f, 10.0f, 0x44000000);
     if (idx >= 0)
-        ui_cover(idx, x + 12.0f, y + 12.0f, 80.0f, 14.0f, 1.0f);
+        ui_cover(idx, cvx, cvy, cs, cs * 0.5f, 1.0f);
     else
-        ui_fill(x + 12.0f, y + 12.0f, 80.0f, 80.0f, 14.0f, 0xFF26324A);
-    const float bx = x + 108.0f, bar_w = w - 130.0f;
+        ui_fill(cvx, cvy, cs, cs, cs * 0.5f, 0xFF26324A);
+    const float bx = cx + 116.0f, bar_w = cw - 136.0f;
     float frac = inf.seconds ? (float)pos / (float)inf.seconds : 0.0f;
     if (frac > 1.0f) frac = 1.0f;
-    ui_fill(bx, y + 62.0f, bar_w, 4.0f, 2.0f, 0x33FFFFFF);
-    ui_fill(bx, y + 62.0f, bar_w * frac, 4.0f, 2.0f, 0xFF0A84FF);
-    ui_button(8, bx, y + 72.0f, 26.0f, 1.0f);                                  /* previous: LB */
-    ui_button(1, bx + 34.0f, y + 70.0f, 30.0f, 1.0f);                          /* play / pause: A */
-    ui_button(9, bx + 70.0f, y + 72.0f, 26.0f, 1.0f);                          /* next: RB */
+    ui_fill(bx, y + 66.0f, bar_w, 5.0f, 2.5f, 0xFFD6D6DC);                /* the track */
+    ui_fill(bx, y + 66.0f, bar_w * frac, 5.0f, 2.5f, 0xFF1F4FD6);          /* the played part */
+    ui_icon(ICON_SOUND, bx + bar_w - 26.0f, y + 12.0f, 22.0f, 0xFF9A9AA2);  /* the volume icon */
+    /* the controls: previous and play on the left, next inside a ring on the right */
+    const float cy = y + 74.0f;
+    ui_button_tint(8, bx, cy, 26.0f, 0xFF202024);                          /* previous: LB, dark */
+    ui_button(1, bx + 36.0f, cy - 4.0f, 30.0f, 1.0f);                       /* play / pause: A */
+    ui_fill(bx + bar_w - 36.0f, cy - 6.0f, 38.0f, 38.0f, 19.0f, 0xFFF0F0F4);
+    ui_ring(bx + bar_w - 36.0f, cy - 6.0f, 38.0f, 38.0f, 19.0f, 2.0f, 0xFFCFCFD6);
+    ui_button_tint(9, bx + bar_w - 30.0f, cy - 0.0f, 26.0f, 0xFF202024);    /* next: RB, dark */
     ui_flush();
-    text_at((int)bx, (int)y + 12, 1, COL_TEXT, inf.title);
-    put((int)bx, (int)y + 34, COL_DIM, "%s", inf.artist);
-    put((int)bx + 112, (int)y + 78, COL_DIM, "%u:%02u / %u:%02u",
+    text_at((int)bx, (int)y + 14, 1, 0xFF1B1B1F, inf.title);
+    put((int)bx, (int)y + 36, 0xFF7A7A82, "%s", inf.artist);
+    put((int)bx + 80, (int)y + 94, 0xFF9A9AA2, "%u:%02u / %u:%02u",
         (unsigned)(pos / 60), (unsigned)(pos % 60), (unsigned)(inf.seconds / 60), (unsigned)(inf.seconds % 60));
 }
 
