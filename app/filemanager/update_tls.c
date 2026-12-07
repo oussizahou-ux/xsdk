@@ -7,8 +7,13 @@
 #include <netdb.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <unistd.h>
+
+/* the socket error codes of Mbed TLS (its net_sockets.h is not needed here) */
+#define UPDATE_NET_SEND_FAILED (-0x004E)
+#define UPDATE_NET_RECV_FAILED (-0x004C)
 
 #include "mbedtls/ctr_drbg.h"
 #include "mbedtls/entropy.h"
@@ -21,14 +26,14 @@ static int net_send(void *ctx, const unsigned char *buf, size_t len)
 {
     const int fd = *(const int *)ctx;
     const ssize_t n = send(fd, buf, len, 0);
-    return n < 0 ? MBEDTLS_ERR_NET_SEND_FAILED : (int)n;
+    return n < 0 ? UPDATE_NET_SEND_FAILED : (int)n;
 }
 
 static int net_recv(void *ctx, unsigned char *buf, size_t len)
 {
     const int fd = *(const int *)ctx;
     const ssize_t n = recv(fd, buf, len, 0);
-    if (n < 0) return MBEDTLS_ERR_NET_RECV_FAILED;
+    if (n < 0) return UPDATE_NET_RECV_FAILED;
     if (n == 0) return MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY;
     return (int)n;
 }
