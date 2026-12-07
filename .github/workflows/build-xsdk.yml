@@ -86,7 +86,11 @@ jobs:
             -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/xsdk.cmake" \
             -DXSDK_TOOLCHAIN="$HOME/xsdk-gcc" \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo "${TLS[@]}"
-          cmake --build build/glass 2>&1 | tee out/glass-build.log
+          if ! cmake --build build/glass 2>&1 | tee out/glass-build.log; then
+            echo "===== ERRORS ====="
+            grep -n "error" out/glass-build.log | head -40
+            exit 1
+          fi
           cp build/glass/FILES_oussi.xex "out/FILES oussi.xex"
 
       - uses: actions/upload-artifact@v4
