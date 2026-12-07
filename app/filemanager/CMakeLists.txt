@@ -5,6 +5,8 @@ cmake_minimum_required(VERSION 3.25)
 project(FILES_oussi C)
 
 option(UI_CLASSIC "The text-only look: no shaders, no pictures" OFF)
+# The update client over HTTPS: needs mbedtls-xenon, built first. Give its folder with -DMBEDTLS_DIR=<folder>.
+option(UPDATE_TLS "Build the update client over HTTPS (needs mbedtls-xenon)" OFF)
 
 set(CORE_SOURCES
     main.c
@@ -19,7 +21,8 @@ set(CORE_SOURCES
     wallpaper.c
     png.c
     gif.c
-    picture.c)
+    picture.c
+    update_http.c)
 
 add_executable(FILES_oussi ${CORE_SOURCES})
 set_target_properties(FILES_oussi PROPERTIES C_STANDARD 17 C_EXTENSIONS ON)
@@ -34,5 +37,17 @@ else()
 	target_sources(FILES_oussi PRIVATE ui2d.c)
 	xsdk_add_shaders(FILES_oussi ui.vert ui.frag)
 	set(XEX_NAME "FILES oussi")
+endif()
+if(UPDATE_TLS)
+	if(NOT MBEDTLS_DIR)
+		message(FATAL_ERROR "UPDATE_TLS needs -DMBEDTLS_DIR=<the mbedtls-xenon install folder>")
+	endif()
+	target_sources(FILES_oussi PRIVATE update_tls.c)
+	target_compile_definitions(FILES_oussi PRIVATE UPDATE_TLS)
+	target_include_directories(FILES_oussi PRIVATE ${MBEDTLS_DIR}/include)
+	target_link_libraries(FILES_oussi PRIVATE
+		${MBEDTLS_DIR}/lib/libmbedtls.a
+		${MBEDTLS_DIR}/lib/libmbedx509.a
+		${MBEDTLS_DIR}/lib/libmbedcrypto.a)
 endif()
 xsdk_add_xex(FILES_oussi NAME "${XEX_NAME}")

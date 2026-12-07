@@ -802,7 +802,7 @@ static Pad read_pad(void)
 
 /* ------------------------------------------------------------ modes */
 
-typedef enum { MODE_BROWSE, MODE_MENU, MODE_CONFIRM, MODE_BUSY, MODE_PASSWORD, MODE_PICK_WALL, MODE_SETTINGS } Mode;
+typedef enum { MODE_BROWSE, MODE_MENU, MODE_CONFIRM, MODE_BUSY, MODE_PASSWORD, MODE_PICK_WALL, MODE_SETTINGS, MODE_MUSIC } Mode;
 
 typedef enum {
     M_COPY, M_MOVE, M_PASTE, M_NEWDIR, M_MARKALL, M_UNMARK, M_MAKEZIP, M_UNZIP, M_WALL, M_SOUND, M_LANG, M_DELETE, M_CLOSE, M_COUNT
@@ -1484,11 +1484,78 @@ static void start_music_from_folder(const Browser *b)
 enum { CARD_FRAMES = 300 };                 /* the player card stays 5 seconds after the last press */
 static int g_card_frames;
 
+/* The music screen (Start): the songs of GY7, the one playing, and the cursor in the list. */
+static char g_music_dir[MUSIC_PATH];
+static char g_mus_names[64][64];
+static char g_mus_paths[64][PLAYER_PATH];
+static int g_mus_count, g_mus_cursor;
+
 static void next_or_loop(void)
 {
     if (player_index() + 1 < player_count()) player_next();
     else player_restart_list();
 }
+
+/* Makes a folder in GY7/GT for each song (named like the song), and puts its picture in it.
+ * The picture is GY7/GT/<song>.png; a folder that already has the cover is left as it is. */
+/* Makes a folder in GY7/GT for each song, named like the song. The user puts the cover.png in it;
+ * a folder that is already there is left as it is. */
+static int make_song_folders(void)
+{
+    if (!g_music_dir[0])
+        return 0;
+    char gt[FO_PATH];
+    fo_join(gt, sizeof gt, g_music_dir, "GT");
+    fo_mkdirs(gt);
+    FoEntry *list = NULL;
+    int count = 0, made = 0;
+    if (fo_list(g_music_dir, &list, &count) != FO_OK)
+        return 0;
+    for (int i = 0; i < count; i++) {
+        if (list[i].is_dir || !is_wav(list[i].name))
+            continue;
+        char title[64], folder[FO_PATH];
+        snprintf(title, sizeof title, "%.*s", (int)(strlen(list[i].name) - 4), list[i].name);
+        fo_join(folder, sizeof folder, gt, title);
+        if (!fo_is_dir(folder)) {
+            fo_mkdirs(folder);
+            made++;
+        }
+    }
+    fo_list_free(list);
+    return made;
+}
+
+#ifndef UI_CLASSIC
+/* The songs of GY7 for the list, in the order they play. */
+static void build_playlist(void)
+{
+    g_mus_count = 0;
+    FoEntry *list = NULL;
+    int count = 0;
+    if (!g_music_dir[0] || fo_list(g_music_dir, &list, &count) != FO_OK)
+        return;
+    for (int i = 0; i < count && g_mus_count < 64; i++) {
+        if (list[i].is_dir || !is_wav(list[i].name))
+            continue;
+        snprintf(g_mus_names[g_mus_count], sizeof g_mus_names[0], "%.*s", (int)(strlen(list[i].name) - 4), list[i].name);
+        fo_join(g_mus_paths[g_mus_count], PLAYER_PATH, g_music_dir, list[i].name);
+        g_mus_count++;
+    }
+    fo_list_free(list);
+}
+
+static void open_music(void)
+{
+    if (!g_music_dir[0]) {
+        set_status(COL_DIM, "%s", "No songs: put the GY7 folder next to FILES oussi.xex");
+        return;
+    }
+    build_playlist();
+    g_mus_cursor = player_index() >= 0 && player_index() < g_mus_count ? player_index() : 0;
+    g_mode = MODE_MUSIC;
+}
+#endif
 
 static void update(const Pad *p0)
 {
@@ -1496,9 +1563,17 @@ static void update(const Pad *p0)
     const Pad *p = &q;
     if (g_card_frames > 0 && p0->pressed)
         g_card_frames = CARD_FRAMES;                       /* any press keeps the card up */
-    if (p0->pressed & PAD_START) {                         /* Start: show or hide the card */
-        if (g_card_frames > 0) g_card_frames = 0;
-        else g_card_frames = CARD_FRAMES;
+    if (p0->pressed & PAD_START) {                         /* Start: the music screen (glass), or the card */
+#ifndef UI_CLASSIC
+        if (g_modern) {
+            if (g_mode == MODE_MUSIC) g_mode = MODE_BROWSE;
+            else open_music();
+        } else
+#endif
+        {
+            if (g_card_frames > 0) g_card_frames = 0;
+            else g_card_frames = CARD_FRAMES;
+        }
     }
     if (g_card_frames > 0) {                               /* the card takes these buttons */
         if (p0->pressed & PAD_LEFT) player_prev();
@@ -1630,6 +1705,24 @@ static void update(const Pad *p0)
 
     case MODE_SETTINGS:
         settings_update(p);
+        break;
+
+    case MODE_MUSIC:
+        if (p->pressed & PAD_UP && g_mus_count) { g_mus_cursor = g_mus_cursor > 0 ? g_mus_cursor - 1 : g_mus_count - 1; sfx(SFX_MOVE); }
+        if (p->pressed & PAD_DOWN && g_mus_count) { g_mus_cursor = g_mus_cursor + 1 < g_mus_count ? g_mus_cursor + 1 : 0; sfx(SFX_MOVE); }
+        if (p->pressed & PAD_A && g_mus_count) {
+            player_set_list((const char (*)[PLAYER_PATH])g_mus_paths, g_mus_count, g_mus_cursor);
+            player_play();
+            sfx(SFX_SELECT);
+        }
+        if (p->pressed & (PAD_LEFT | PAD_LB)) player_prev();
+        if (p->pressed & (PAD_RIGHT | PAD_RB)) next_or_loop();
+        if (p->pressed & PAD_X) {
+            const int made = make_song_folders();
+            set_status(COL_MARK, "Song folders in GT: %d new", made);
+            sfx(SFX_DONE);
+        }
+        if (p->pressed & (PAD_B | PAD_Y)) { g_mode = MODE_BROWSE; sfx(SFX_BACK); }
         break;
 
     case MODE_BUSY:
@@ -1848,6 +1941,45 @@ static int cover_index_of(const PlayerInfo *inf)
 }
 
 /* The player card: cover, name, artist, progress and the three buttons (the pictures from the sprite sheet). */
+/* The music screen: the cover big on the left, the controls under it, the songs on the right. */
+static void draw_music_modern(void)
+{
+    ui_fill(0.0f, 0.0f, 1280.0f, 720.0f, 0.0f, 0xFF070B14);
+    const PlayerInfo inf = player_info();
+    const uint32_t pos = player_position_seconds();
+    const int idx = player_active() ? cover_index_of(&inf) : -1;
+    ui_soft(40.0f, 70.0f, 520.0f, 520.0f, 260.0f, 240.0f, 0x60243C78);
+    ui_soft(132.0f, 134.0f, 276.0f, 276.0f, 28.0f, 30.0f, 0x66000000);
+    if (idx >= 0)
+        ui_cover(idx, 120.0f, 120.0f, 300.0f, 28.0f, 1.0f);
+    else
+        ui_fill(120.0f, 120.0f, 300.0f, 300.0f, 28.0f, 0xFF26324A);
+    const float bx = 470.0f, bw = 340.0f;
+    float frac = (player_active() && inf.seconds) ? (float)pos / (float)inf.seconds : 0.0f;
+    if (frac > 1.0f) frac = 1.0f;
+    ui_fill(bx, 300.0f, bw, 6.0f, 3.0f, 0x33FFFFFF);
+    ui_fill(bx, 300.0f, bw * frac, 6.0f, 3.0f, 0xFF1ED760);
+    ui_button(8, bx + 60.0f, 336.0f, 40.0f, 1.0f);
+    ui_button(1, bx + 130.0f, 326.0f, 56.0f, 1.0f);
+    ui_button(9, bx + 240.0f, 336.0f, 40.0f, 1.0f);
+    ui_flush();
+    text_at((int)bx, 200, 1, COL_TEXT, player_active() ? inf.title : "-");
+    put((int)bx, 226, COL_DIM, "%s", player_active() ? inf.artist : "");
+    put((int)bx, 380, COL_DIM, "%u:%02u / %u:%02u", (unsigned)(pos / 60), (unsigned)(pos % 60),
+        (unsigned)(inf.seconds / 60), (unsigned)(inf.seconds % 60));
+    /* the songs */
+    ui_fill(860.0f, 100.0f, 360.0f, 520.0f, 20.0f, 0x44101828);
+    const int playing = player_index();
+    for (int i = 0; i < g_mus_count && i < 22; i++) {
+        const float yy = 120.0f + (float)i * 26.0f;
+        if (i == g_mus_cursor)
+            selection_pill(866.0f, yy - 4.0f, 348.0f, 28.0f, 14.0f);
+        ui_flush();
+        text_at(878, (int)yy, 1, i == playing ? 0xFF1ED760 : COL_TEXT, g_mus_names[i]);
+    }
+    text_at(878, 580, 1, COL_DIM, "A play   X make folders   B back");
+}
+
 static void draw_card_modern(void)
 {
     if (g_card_frames <= 0 || !player_active())
@@ -1973,6 +2105,11 @@ static void draw_frame_modern(void)
 {
     ui_fill(0, 0, 1280, 720, 0, 0xFF000000);   /* clear: nothing from the last frame stays */
     ui_flush();
+    if (g_mode == MODE_MUSIC) {
+        draw_music_modern();
+        draw_help_bar_modern(673);
+        return;
+    }
     if (g_intro_frames > 0) {
         draw_intro_modern();
         g_intro_frames--;
@@ -2243,6 +2380,8 @@ int main(void)
     {
         char mdir[MUSIC_PATH];
         if (music_find(mdir, sizeof mdir) && music_load(mdir) > 0 && player_play()) {
+            snprintf(g_music_dir, sizeof g_music_dir, "%s", mdir);
+            make_song_folders();
             xsdk_log_write("files: music from %s (%d songs)", mdir, player_count());
             g_card_frames = CARD_FRAMES;
         }

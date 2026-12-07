@@ -1,0 +1,96 @@
+name: Build FILES oussi
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Make scripts executable
+        run: find . -name '*.sh' -exec chmod +x {} +
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y build-essential bison flex texinfo libgmp-dev libmpfr-dev libmpc-dev curl xz-utils patch python3 cmake ninja-build git
+
+      - name: Cache toolchain
+        id: tc
+        uses: actions/cache@v4
+        with:
+          path: ~/xsdk-gcc
+          key: xsdk-gcc-${{ runner.os }}-${{ hashFiles('tools/toolchain/**') }}
+
+      - name: Build toolchain
+        if: steps.tc.outputs.cache-hit != 'true'
+        run: |
+          sudo mkdir -p /mnt/work
+          sudo chown "$USER" /mnt/work
+          PREFIX=$HOME/xsdk-gcc WORK=/mnt/work JOBS=$(nproc) bash tools/toolchain/build.sh
+
+      - name: Build glslang-xenon
+        run: |
+          if [ -x "$HOME/xsdk-gcc/bin/glslang" ]; then echo "glslang already cached"; exit 0; fi
+          git clone --depth 1 --branch xenon https://github.com/xenosworks/glslang-xenon.git ~/glslang-xenon
+          cd ~/glslang-xenon
+          python3 update_glslang_sources.py
+          cmake -S ~/glslang-xenon -B ~/glslang-xenon/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DENABLE_OPT=ON -DSPIRV_SKIP_EXECUTABLES=ON -DGLSLANG_TESTS=OFF
+          cmake --build ~/glslang-xenon/build
+          cp ~/glslang-xenon/build/StandAlone/glslang ~/xsdk-gcc/bin/
+
+      - name: Build xsdk
+        run: make -j"$(nproc)"
+
+      - name: Build mbedtls-xenon (for the update over HTTPS)
+        continue-on-error: true
+        run: |
+          set -euxo pipefail
+          if [ -f "$HOME/mbedtls-xenon-install/lib/libmbedtls.a" ]; then echo "mbedtls already built"; exit 0; fi
+          git clone --depth 1 --branch xenon https://github.com/xenosworks/mbedtls-xenon.git ~/mbedtls-xenon
+          cmake -S ~/mbedtls-xenon -B ~/mbedtls-xenon/build -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/xsdk.cmake" \
+            -DXSDK_TOOLCHAIN="$HOME/xsdk-gcc" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_TESTING=OFF -DENABLE_PROGRAMS=OFF \
+            -DCMAKE_INSTALL_PREFIX="$HOME/mbedtls-xenon-install"
+          cmake --build ~/mbedtls-xenon/build
+          cmake --install ~/mbedtls-xenon/build
+
+      - name: Build FILES oussi classic
+        run: |
+          set -euxo pipefail
+          test -f app/filemanager/main.c
+          mkdir -p out
+          cmake -S app/filemanager -B build/classic -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/xsdk.cmake" \
+            -DXSDK_TOOLCHAIN="$HOME/xsdk-gcc" \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo -DUI_CLASSIC=ON
+          cmake --build build/classic 2>&1 | tee out/classic-build.log
+          cp build/classic/FILES_oussi.xex "out/FILES oussi classic.xex"
+
+      - name: Build FILES oussi glass
+        continue-on-error: true
+        run: |
+          set -euxo pipefail
+          mkdir -p out
+          TLS=()
+          if [ -f "$HOME/mbedtls-xenon-install/lib/libmbedtls.a" ]; then
+            TLS=(-DUPDATE_TLS=ON "-DMBEDTLS_DIR=$HOME/mbedtls-xenon-install")
+          fi
+          cmake -S app/filemanager -B build/glass -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/xsdk.cmake" \
+            -DXSDK_TOOLCHAIN="$HOME/xsdk-gcc" \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo "${TLS[@]}"
+          cmake --build build/glass 2>&1 | tee out/glass-build.log
+          cp build/glass/FILES_oussi.xex "out/FILES oussi.xex"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: FILES-oussi
+          path: out
