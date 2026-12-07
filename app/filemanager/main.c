@@ -128,7 +128,17 @@ static int g_folder_style = 0;                /* 0 default icon, 1 the FLO pictu
 static void menu_glass(float x, float y, float w, float h);
 #endif
 #define APP_VERSION "1.0.0"
+#ifdef UPDATE_TLS
+typedef struct { char buf[4096]; size_t len; } MemBuf;
+static UpdateInfo g_upd;               /* the newer release the check found */
+static MemBuf g_upd_text;              /* its update.txt, kept to write next to the download */
+static int g_upd_pending;              /* 1 while a newer version waits for the user */
+#else
+static UpdateInfo g_upd;
+static int g_upd_pending;
+#endif
 static void update_check_now(void);
+static void draw_frame(void);
 static uint32_t g_scr_w = 1280, g_scr_h = 720;   /* the screen size, set when it opens */
 /* the newest release's update.txt: GitHub gives the file of the latest release at this address */
 #define UPDATE_MANIFEST "https://github.com/oussizahou-ux/FILES-oussi-updates/releases/latest/download/update.txt"
@@ -1330,11 +1340,7 @@ static void settings_update(const Pad *p)
 }
 
 #ifdef UPDATE_TLS
-typedef struct { char buf[4096]; size_t len; } MemBuf;
 typedef struct { FILE *f; unsigned long total; unsigned long size; unsigned long next_draw; } FileSink;
-static UpdateInfo g_upd;               /* the newer release the check found */
-static MemBuf g_upd_text;              /* its update.txt, kept to write next to the download */
-static int g_upd_pending;              /* 1 while a newer version waits for the user */
 
 static int mem_sink(void *ctx, const uint8_t *d, size_t n)
 {
@@ -1350,7 +1356,7 @@ static int mem_sink(void *ctx, const uint8_t *d, size_t n)
 static void update_progress_frame(unsigned long done, unsigned long total)
 {
     uint32_t address;
-    if (!NT_SUCCESS(xsdk_present_begin(&address, BEGIN_TIMEOUT_MS)))
+    if (!NT_SUCCESS(xsdk_present_begin(&address, 5000)))
         return;
     xsdk_gpu_set_target(g_scr_w, g_scr_h);
 #ifndef UI_CLASSIC
