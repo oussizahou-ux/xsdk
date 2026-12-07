@@ -22,7 +22,8 @@ set(CORE_SOURCES
     png.c
     gif.c
     picture.c
-    update_http.c)
+    update_http.c
+    update.c)
 
 add_executable(FILES_oussi ${CORE_SOURCES})
 set_target_properties(FILES_oussi PROPERTIES C_STANDARD 17 C_EXTENSIONS ON)

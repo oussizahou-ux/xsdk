@@ -28,6 +28,11 @@
 #endif
 #include "music.h"
 #include "wallpaper.h"
+#include "update.h"
+#include "update_http.h"
+#ifdef UPDATE_TLS
+#include "update_tls.h"
+#endif
 #ifndef UI_CLASSIC
 #include "ui2d.h"
 #endif
@@ -117,11 +122,20 @@ static int g_font = 0;                        /* 0 built-in, 1 sans, 2 mono, 3 s
 static int g_bg = 0;                          /* the default background: 0..3 */
 static const int ICON_PX[3] = { 20, 24, 32 };
 static int g_set_cursor;
-enum { SET_LANG, SET_SOUND, SET_SOUNDSET, SET_WALL, SET_WALL_CLEAR, SET_ICONS, SET_MENU_THEME, SET_FONT, SET_BG, SET_ACCENT, SET_FOLDER, SET_FOLDER_COLOR, SET_VIEW, SET_CLOSE, SET_COUNT };
+enum { SET_LANG, SET_SOUND, SET_SOUNDSET, SET_WALL, SET_WALL_CLEAR, SET_ICONS, SET_MENU_THEME, SET_UPDATE, SET_FONT, SET_BG, SET_ACCENT, SET_FOLDER, SET_FOLDER_COLOR, SET_VIEW, SET_CLOSE, SET_COUNT };
 static int g_folder_style = 0;                /* 0 default icon, 1 the FLO picture, 2 the picture the user made */
 #ifndef UI_CLASSIC
 static void menu_glass(float x, float y, float w, float h);
 #endif
+#define APP_VERSION "1.0.0"
+static void update_check_now(void);
+static uint32_t g_scr_w = 1280, g_scr_h = 720;   /* the screen size, set when it opens */
+/* the newest release's update.txt: GitHub gives the file of the latest release at this address */
+#define UPDATE_MANIFEST "https://github.com/oussizahou-ux/FILES-oussi-updates/releases/latest/download/update.txt"
+#define UPDATE_DIR "hdd:/FILES oussi/update"
+#define UPDATE_XEX "hdd:/FILES oussi/update/FILES oussi.xex"
+#define UPDATE_TXT "hdd:/FILES oussi/update/update.txt"
+#define INSTALL_XEX "hdd:/FILES oussi/FILES oussi.xex"
 static int g_menu_theme = 0;                  /* 0 blue, 1 dark, 2 purple, 3 green, 4 warm */
 static int g_view_grid = 0;                   /* 0 list, 1 tiles (the folders as big tiles, like Windows) */
 enum { GRID_COLS = 4, GRID_ROWS = 3, TILE_W = 280, TILE_H = 150, GRID_X = 60, GRID_Y = 136 };
@@ -773,7 +787,7 @@ typedef struct {
 static Pad read_pad(void)
 {
     static uint16_t prev;
-    static int hold_up, hold_down;
+    static int hold_up, hold_down, hold_left, hold_right;
     INPUT_STATE in = { 0 };
     if (XamInputGetState(0, 0, &in) != ERROR_SUCCESS)
         in = (INPUT_STATE){ 0 };
@@ -782,6 +796,10 @@ static Pad read_pad(void)
         b |= PAD_UP;
     if (in.gamepad.thumb_ly < -16000)
         b |= PAD_DOWN;
+    if (in.gamepad.thumb_lx > 16000)
+        b |= PAD_RIGHT;
+    if (in.gamepad.thumb_lx < -16000)
+        b |= PAD_LEFT;
 
     static int lt_prev, rt_prev;
     Pad p = { b, (uint16_t)(b & ~prev), 0, 0, 0 };
@@ -796,13 +814,20 @@ static Pad read_pad(void)
         p.pressed |= PAD_UP;
     if (hold_down > 20 && hold_down % 4 == 0)
         p.pressed |= PAD_DOWN;
+    /* the same for left / right, from the stick or the D-pad */
+    hold_left = (b & PAD_LEFT) ? hold_left + 1 : 0;
+    hold_right = (b & PAD_RIGHT) ? hold_right + 1 : 0;
+    if (hold_left > 20 && hold_left % 4 == 0)
+        p.pressed |= PAD_LEFT;
+    if (hold_right > 20 && hold_right % 4 == 0)
+        p.pressed |= PAD_RIGHT;
     prev = b;
     return p;
 }
 
 /* ------------------------------------------------------------ modes */
 
-typedef enum { MODE_BROWSE, MODE_MENU, MODE_CONFIRM, MODE_BUSY, MODE_PASSWORD, MODE_PICK_WALL, MODE_SETTINGS, MODE_MUSIC } Mode;
+typedef enum { MODE_BROWSE, MODE_MENU, MODE_CONFIRM, MODE_BUSY, MODE_PASSWORD, MODE_PICK_WALL, MODE_SETTINGS, MODE_MUSIC, MODE_UPDATE } Mode;
 
 typedef enum {
     M_COPY, M_MOVE, M_PASTE, M_NEWDIR, M_MARKALL, M_UNMARK, M_MAKEZIP, M_UNZIP, M_WALL, M_SOUND, M_LANG, M_DELETE, M_CLOSE, M_COUNT
@@ -1215,6 +1240,14 @@ static const char *settings_label(int item, char *buf, size_t cap)
     }
     case SET_FOLDER: snprintf(buf, cap, "Folder style: %s", g_folder_style == 2 ? "Mine" : g_folder_style ? "FLO" : "Default"); break;
     case SET_VIEW: snprintf(buf, cap, "View: %s", g_view_grid ? "Tiles" : "List"); break;
+    case SET_UPDATE:
+#ifdef UPDATE_TLS
+        if (g_upd_pending) snprintf(buf, cap, "Update %s available: A", g_upd.version);
+        else snprintf(buf, cap, "%s", "Check for update");
+#else
+        snprintf(buf, cap, "%s", "Updates: not in this build");
+#endif
+        break;
     case SET_MENU_THEME: {
         static const char *const mt[5] = { "Blue", "Dark", "Purple", "Green", "Warm" };
         snprintf(buf, cap, "Menu colour: %s", mt[g_menu_theme]);
@@ -1263,6 +1296,9 @@ static void settings_update(const Pad *p)
         case SET_FOLDER: g_folder_style = (g_folder_style + dir + 3) % 3; config_save(); break;
         case SET_VIEW: g_view_grid = !g_view_grid; config_save(); break;
         case SET_MENU_THEME: g_menu_theme = (g_menu_theme + dir + 5) % 5; config_save(); break;
+        case SET_UPDATE:
+            if (p->pressed & PAD_A) update_check_now();
+            break;
         case SET_WALL_CLEAR:
             if (p->pressed & PAD_A) {
 #ifndef UI_CLASSIC
@@ -1293,6 +1329,191 @@ static void settings_update(const Pad *p)
     if (p->pressed & PAD_B) { g_mode = MODE_BROWSE; sfx(SFX_BACK); }
 }
 
+#ifdef UPDATE_TLS
+typedef struct { char buf[4096]; size_t len; } MemBuf;
+typedef struct { FILE *f; unsigned long total; unsigned long size; unsigned long next_draw; } FileSink;
+static UpdateInfo g_upd;               /* the newer release the check found */
+static MemBuf g_upd_text;              /* its update.txt, kept to write next to the download */
+static int g_upd_pending;              /* 1 while a newer version waits for the user */
+
+static int mem_sink(void *ctx, const uint8_t *d, size_t n)
+{
+    MemBuf *m = (MemBuf *)ctx;
+    if (m->len + n >= sizeof m->buf) return 1;     /* the manifest is small; anything bigger is refused */
+    memcpy(m->buf + m->len, d, n);
+    m->len += n;
+    m->buf[m->len] = 0;
+    return 0;
+}
+
+/* Draws the screen as it is, with the download's bar on top, and shows it. Called during the download. */
+static void update_progress_frame(unsigned long done, unsigned long total)
+{
+    uint32_t address;
+    if (!NT_SUCCESS(xsdk_present_begin(&address, BEGIN_TIMEOUT_MS)))
+        return;
+    xsdk_gpu_set_target(g_scr_w, g_scr_h);
+#ifndef UI_CLASSIC
+    if (g_modern)
+        ui_begin_frame(g_scr_w, g_scr_h);
+#endif
+    draw_frame();
+#ifndef UI_CLASSIC
+    if (g_modern) {
+        const float frac = total ? (float)done / (float)total : 0.0f;
+        menu_glass(340.0f, 250.0f, 600.0f, 170.0f);
+        ui_fill(380.0f, 320.0f, 520.0f, 14.0f, 7.0f, 0x33FFFFFF);
+        ui_fill(380.0f, 320.0f, 520.0f * frac, 14.0f, 7.0f, 0xFF30D158);
+        ui_flush();
+    }
+#endif
+    put(380, 280, COL_TITLE, "Downloading %s", g_upd.version);
+    put(380, 350, COL_TEXT, "%lu of %lu KB (%d%%)", done / 1024, total / 1024,
+        total ? (int)(done * 100 / total) : 0);
+    xsdk_gpu_resolve(address, g_scr_w, g_scr_h, COL_BG);
+    xsdk_present_end();
+}
+
+static int file_sink(void *ctx, const uint8_t *d, size_t n)
+{
+    FileSink *s = (FileSink *)ctx;
+    if (fwrite(d, 1, n, s->f) != n) return 1;
+    s->total += (unsigned long)n;
+    if (s->total >= s->next_draw || s->total == s->size) {
+        update_progress_frame(s->total, s->size);
+        s->next_draw = s->total + 128 * 1024;
+    }
+    return 0;
+}
+
+/* Asks GitHub for the newest release. A newer one is kept and the question is shown. Silent when there is none
+ * or when the server cannot be reached. Returns 1 if a newer version was found. */
+static int update_look(bool show_latest)
+{
+    MemBuf m;
+    memset(&m, 0, sizeof m);
+    if (update_https_get(UPDATE_MANIFEST, mem_sink, &m) != 200) {
+        if (show_latest) set_status(COL_ERR, "%s", "Could not reach the update server");
+        return 0;
+    }
+    if (update_parse(m.buf, &g_upd) != 0) {
+        if (show_latest) set_status(COL_ERR, "%s", "The update file is damaged");
+        return 0;
+    }
+    if (!update_newer(g_upd.version, APP_VERSION)) {
+        if (show_latest) { set_status(COL_MARK, "You have the latest version (%s)", APP_VERSION); sfx(SFX_DONE); }
+        return 0;
+    }
+    g_upd_text = m;
+    g_upd_pending = 1;
+    return 1;
+}
+
+/* Downloads the pending version, checks its SHA-256, and keeps it in the update folder for the next start. */
+static void update_download(void)
+{
+    fo_mkdirs(UPDATE_DIR);
+    FILE *f = fopen(UPDATE_XEX, "wb");
+    if (!f) { set_status(COL_ERR, "%s", "Cannot write the update"); sfx(SFX_ERROR); return; }
+    FileSink fs = { f, 0, g_upd.size, 0 };
+    const int rc = update_https_get(g_upd.url, file_sink, &fs);
+    fclose(f);
+    if (rc != 200 || (g_upd.size && fs.total != g_upd.size)) {
+        remove(UPDATE_XEX);
+        set_status(COL_ERR, "Download failed (%d)", rc);
+        sfx(SFX_ERROR);
+        return;
+    }
+    if (!update_verify(UPDATE_XEX, g_upd.sha256)) {
+        remove(UPDATE_XEX);
+        set_status(COL_ERR, "%s", "The update failed the check, it was not kept");
+        sfx(SFX_ERROR);
+        return;
+    }
+    FILE *t = fopen(UPDATE_TXT, "w");
+    if (t) { fputs(g_upd_text.buf, t); fclose(t); }
+    g_upd_pending = 0;
+    set_status(COL_MARK, "Update %s ready: restart the app to install it", g_upd.version);
+    sfx(SFX_DONE);
+}
+
+/* The settings row: the check, or the download of the version that is waiting. */
+static void update_check_now(void)
+{
+    if (g_upd_pending) {
+        g_mode = MODE_UPDATE;
+        return;
+    }
+    set_status(COL_DIM, "%s", "Checking for an update...");
+    if (update_look(true))
+        g_mode = MODE_UPDATE;
+}
+
+/* The question: A downloads, B leaves it for later. */
+static void update_dialog_update(const Pad *p)
+{
+    if (p->pressed & PAD_A) {
+        g_mode = MODE_BROWSE;
+        update_download();
+    }
+    if (p->pressed & PAD_B) {
+        g_mode = MODE_BROWSE;
+        set_status(COL_DIM, "Update %s later: the Settings keep it", g_upd.version);
+        sfx(SFX_BACK);
+    }
+}
+
+static void draw_update_dialog(void)
+{
+#ifndef UI_CLASSIC
+    if (g_modern)
+        menu_glass(340.0f, 250.0f, 600.0f, 170.0f);
+#endif
+    put(380, 280, COL_TITLE, "A new version %s is ready", g_upd.version);
+    put(380, 320, COL_TEXT, "A: download it now        B: later");
+}
+
+/* At the start: looks for a newer version, and keeps a downloaded one that is still whole. */
+static void install_pending_update(void)
+{
+    FILE *t = fopen(UPDATE_TXT, "r");
+    FILE *x = fopen(UPDATE_XEX, "rb");
+    if (!t || !x) {
+        if (t) fclose(t);
+        if (x) fclose(x);
+        return;
+    }
+    fclose(x);
+    static char text[4096];
+    const size_t n = fread(text, 1, sizeof text - 1, t);
+    fclose(t);
+    text[n] = 0;
+    UpdateInfo info;
+    if (update_parse(text, &info) == 0 && update_verify(UPDATE_XEX, info.sha256)) {
+        remove(INSTALL_XEX);
+        rename(UPDATE_XEX, INSTALL_XEX);
+        remove(UPDATE_TXT);
+    }
+}
+
+static void update_check_startup(void)
+{
+    if (update_look(false)) {
+        g_mode = MODE_UPDATE;
+    }
+}
+#else
+static void update_check_now(void)
+{
+    set_status(COL_DIM, "%s", "Updates are not in this build");
+    sfx(SFX_ERROR);
+}
+static void update_dialog_update(const Pad *p) { (void)p; g_mode = MODE_BROWSE; }
+static void draw_update_dialog(void) {}
+static void install_pending_update(void) {}
+static void update_check_startup(void) {}
+#endif
+
 static void draw_settings(void)
 {
     const int x = 300, y = 170;
@@ -1317,7 +1538,19 @@ static void draw_settings(void)
         }
 #endif
         if (i == g_set_cursor) put(x - 6, y + i * 30, COL_TITLE, ">");
-        put(x + 24, y + i * 30, c, "%s", settings_label(i, label, sizeof label));
+        if (i == SET_UPDATE) {
+            /* the update icon: a ring with an arrow pointing down into it */
+#ifndef UI_CLASSIC
+            const float ix = (float)x + 22.0f, iy = (float)(y + i * 30) - 4.0f;
+            ui_ring(ix, iy, 22.0f, 22.0f, 11.0f, 2.0f, 0xFFB9E6FF);
+            ui_fill(ix + 10.0f, iy + 5.0f, 2.0f, 9.0f, 1.0f, 0xFFB9E6FF);
+            ui_fill(ix + 6.5f, iy + 12.0f, 9.0f, 2.0f, 1.0f, 0xFFB9E6FF);
+            ui_flush();
+#endif
+            put(x + 56, y + i * 30, c, "%s", settings_label(i, label, sizeof label));
+        } else {
+            put(x + 24, y + i * 30, c, "%s", settings_label(i, label, sizeof label));
+        }
     }
 #ifndef UI_CLASSIC
     if (g_modern) {
@@ -1705,6 +1938,10 @@ static void update(const Pad *p0)
 
     case MODE_SETTINGS:
         settings_update(p);
+        break;
+
+    case MODE_UPDATE:
+        update_dialog_update(p);
         break;
 
     case MODE_MUSIC:
@@ -2220,6 +2457,8 @@ static void draw_frame_modern(void)
         draw_password_panel();
     } else if (g_mode == MODE_PICK_WALL) {
         draw_pick();
+    } else if (g_mode == MODE_UPDATE) {
+        draw_update_dialog();
     } else if (g_mode == MODE_SETTINGS) {
         draw_settings();
     } else if (g_mode == MODE_CONFIRM) {
@@ -2306,6 +2545,8 @@ static void draw_frame(void)
         draw_pick();
     else if (g_mode == MODE_SETTINGS)
         draw_settings();
+    else if (g_mode == MODE_UPDATE)
+        draw_update_dialog();
     else if (g_mode == MODE_PASSWORD)
         draw_password_panel();
     else if (g_mode == MODE_MENU)
@@ -2339,6 +2580,8 @@ int main(void)
     }
     uint32_t width = 0, height = 0;
     st = xsdk_present_open(XSDK_DISPLAY_720P, BUFFERS, SWAP_INTERVAL, &width, &height);
+    g_scr_w = width;
+    g_scr_h = height;
     if (!NT_SUCCESS(st)) {
         xsdk_log_write("files: xsdk_present_open failed: 0x%08X", (unsigned)st);
         return 1;
@@ -2377,6 +2620,8 @@ int main(void)
         }
 #endif
     }
+    install_pending_update();
+    update_check_startup();
     {
         char mdir[MUSIC_PATH];
         if (music_find(mdir, sizeof mdir) && music_load(mdir) > 0 && player_play()) {
