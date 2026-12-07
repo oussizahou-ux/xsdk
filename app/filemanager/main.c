@@ -117,8 +117,12 @@ static int g_font = 0;                        /* 0 built-in, 1 sans, 2 mono, 3 s
 static int g_bg = 0;                          /* the default background: 0..3 */
 static const int ICON_PX[3] = { 20, 24, 32 };
 static int g_set_cursor;
-enum { SET_LANG, SET_SOUND, SET_SOUNDSET, SET_WALL, SET_WALL_CLEAR, SET_ICONS, SET_FONT, SET_BG, SET_ACCENT, SET_FOLDER, SET_FOLDER_COLOR, SET_VIEW, SET_CLOSE, SET_COUNT };
+enum { SET_LANG, SET_SOUND, SET_SOUNDSET, SET_WALL, SET_WALL_CLEAR, SET_ICONS, SET_MENU_THEME, SET_FONT, SET_BG, SET_ACCENT, SET_FOLDER, SET_FOLDER_COLOR, SET_VIEW, SET_CLOSE, SET_COUNT };
 static int g_folder_style = 0;                /* 0 default icon, 1 the FLO picture, 2 the picture the user made */
+#ifndef UI_CLASSIC
+static void menu_glass(float x, float y, float w, float h);
+#endif
+static int g_menu_theme = 0;                  /* 0 blue, 1 dark, 2 purple, 3 green, 4 warm */
 static int g_view_grid = 0;                   /* 0 list, 1 tiles (the folders as big tiles, like Windows) */
 enum { GRID_COLS = 4, GRID_ROWS = 3, TILE_W = 280, TILE_H = 150, GRID_X = 60, GRID_Y = 136 };
 static int g_folder_color = 0;                /* 0 blue, 1 green, 2 purple, 3 orange, 4 white */
@@ -426,10 +430,11 @@ static void config_load(void)
             g_lang = LANG_ES;
         return;
     }
-    int lang = 0, sound = 1, icons = 1, accent = 0, font = 0, bg = 0, fstyle = 0, fcolor = 0, view = 0, sset = 0;
-    const int got = fscanf(f, "lang=%d sound=%d icon=%d accent=%d font=%d bg=%d folder=%d fcolor=%d view=%d sset=%d", &lang, &sound, &icons, &accent, &font, &bg, &fstyle, &fcolor, &view, &sset);
+    int lang = 0, sound = 1, icons = 1, accent = 0, font = 0, bg = 0, fstyle = 0, fcolor = 0, view = 0, sset = 0, mtheme = 0;
+    const int got = fscanf(f, "lang=%d sound=%d icon=%d accent=%d font=%d bg=%d folder=%d fcolor=%d view=%d sset=%d mtheme=%d", &lang, &sound, &icons, &accent, &font, &bg, &fstyle, &fcolor, &view, &sset, &mtheme);
     if (got >= 9) g_view_grid = view ? 1 : 0;
     if (got >= 10 && sset >= 0 && sset < SOUNDSET_COUNT) g_sound_set = sset;
+    if (got >= 11 && mtheme >= 0 && mtheme < 5) g_menu_theme = mtheme;
     if (got >= 8) {
         if (fstyle >= 0 && fstyle <= 2) g_folder_style = fstyle;
         if (fcolor >= 0 && fcolor < 5) g_folder_color = fcolor;
@@ -455,7 +460,7 @@ static void config_save(void)
     FILE *f = fopen(CONFIG_PATH, "w");
     if (!f)
         return;
-    fprintf(f, "lang=%d sound=%d icon=%d accent=%d font=%d bg=%d folder=%d fcolor=%d view=%d sset=%d\n", g_lang, g_sound_on ? 1 : 0, g_icon_size, g_accent, g_font, g_bg, g_folder_style, g_folder_color, g_view_grid, g_sound_set);
+    fprintf(f, "lang=%d sound=%d icon=%d accent=%d font=%d bg=%d folder=%d fcolor=%d view=%d sset=%d mtheme=%d\n", g_lang, g_sound_on ? 1 : 0, g_icon_size, g_accent, g_font, g_bg, g_folder_style, g_folder_color, g_view_grid, g_sound_set, g_menu_theme);
     fclose(f);
 }
 
@@ -1210,6 +1215,11 @@ static const char *settings_label(int item, char *buf, size_t cap)
     }
     case SET_FOLDER: snprintf(buf, cap, "Folder style: %s", g_folder_style == 2 ? "Mine" : g_folder_style ? "FLO" : "Default"); break;
     case SET_VIEW: snprintf(buf, cap, "View: %s", g_view_grid ? "Tiles" : "List"); break;
+    case SET_MENU_THEME: {
+        static const char *const mt[5] = { "Blue", "Dark", "Purple", "Green", "Warm" };
+        snprintf(buf, cap, "Menu colour: %s", mt[g_menu_theme]);
+        break;
+    }
     case SET_SOUNDSET: {
         static const char *const names[SOUNDSET_COUNT] = { "Default", "iOS style", "Windows style", "PS style" };
         snprintf(buf, cap, "Sounds: %s", names[g_sound_set]);
@@ -1252,6 +1262,7 @@ static void settings_update(const Pad *p)
         case SET_ACCENT: g_accent = (g_accent + dir + 4) % 4; config_save(); break;
         case SET_FOLDER: g_folder_style = (g_folder_style + dir + 3) % 3; config_save(); break;
         case SET_VIEW: g_view_grid = !g_view_grid; config_save(); break;
+        case SET_MENU_THEME: g_menu_theme = (g_menu_theme + dir + 5) % 5; config_save(); break;
         case SET_WALL_CLEAR:
             if (p->pressed & PAD_A) {
 #ifndef UI_CLASSIC
@@ -1287,7 +1298,7 @@ static void draw_settings(void)
     const int x = 300, y = 170;
 #ifndef UI_CLASSIC
     if (g_modern) {
-        glass_panel((float)x - 20.0f, (float)y - 60.0f, 680.0f, 520.0f, 26.0f);
+        menu_glass((float)x - 20.0f, (float)y - 60.0f, 680.0f, 520.0f);
         ui_flush();
     } else
 #endif
@@ -1301,12 +1312,12 @@ static void draw_settings(void)
         const uint32_t c = i == g_set_cursor ? COL_TITLE : COL_TEXT;
 #ifndef UI_CLASSIC
         if (g_modern && i == g_set_cursor) {
-            selection_pill((float)x - 14.0f, (float)(y + i * 32) - 6.0f, 652.0f, 34.0f, 16.0f);
+            selection_pill((float)x - 14.0f, (float)(y + i * 30) - 6.0f, 652.0f, 34.0f, 16.0f);
             ui_flush();
         }
 #endif
-        if (i == g_set_cursor) put(x - 6, y + i * 32, COL_TITLE, ">");
-        put(x + 24, y + i * 32, c, "%s", settings_label(i, label, sizeof label));
+        if (i == g_set_cursor) put(x - 6, y + i * 30, COL_TITLE, ">");
+        put(x + 24, y + i * 30, c, "%s", settings_label(i, label, sizeof label));
     }
 #ifndef UI_CLASSIC
     if (g_modern) {
@@ -1316,7 +1327,7 @@ static void draw_settings(void)
         ui_flush();
     }
 #endif
-    put(x, y + SET_COUNT * 32 + 4, COL_DIM, "%s", g_lang == LANG_AR ? "يسار / يمين للتغيير   B رجوع" : "A / Left / Right change   B back");
+    put(x, y + SET_COUNT * 30 + 4, COL_DIM, "%s", g_lang == LANG_AR ? "يسار / يمين للتغيير   B رجوع" : "A / Left / Right change   B back");
 }
 
 static void draw_pick(void)
@@ -1324,7 +1335,7 @@ static void draw_pick(void)
     const int x = 60, y = 150;
 #ifndef UI_CLASSIC
     if (g_modern) {
-        glass_panel(40.0f, 96.0f, 1200.0f, 540.0f, 26.0f);
+        menu_glass(40.0f, 96.0f, 1200.0f, 540.0f);
         ui_flush();
     } else
 #endif
@@ -1802,19 +1813,23 @@ static void draw_intro_modern(void)
 
 static void draw_now_playing(int x, int y);
 
-/* The menu's glass: a blue panel, lighter toward the right, a soft shadow, a bright top edge,
- * and the small round button above its left corner with three dots. */
+/* The menus' colours: the panel, the lighter glow toward the right. Chosen in the settings. */
+static const uint32_t MENU_BASE[5] = { 0xD8163C8C, 0xD8101820, 0xD82C1A5C, 0xD80F3D2A, 0xD85A2412 };
+static const uint32_t MENU_GLOW[5] = { 0x6032A6F0, 0x40485C78, 0x609650F0, 0x6050D090, 0x60FF9448 };
+
+/* The menu's glass: a coloured panel, lighter toward the right, a soft shadow, a bright top edge,
+ * and the small round button above its left corner with three dots. Every menu uses it. */
 static void menu_glass(float x, float y, float w, float h)
 {
     ui_soft(x - 4.0f, y + 10.0f, w + 8.0f, h + 8.0f, 34.0f, 34.0f, 0x66000000);
-    ui_fill(x, y, w, h, 32.0f, 0xD8163C8C);
-    ui_soft(x + w * 0.45f, y - h * 0.35f, w * 1.1f, h * 1.7f, w * 0.5f, w * 0.55f, 0x6032A6F0);
+    ui_fill(x, y, w, h, 32.0f, MENU_BASE[g_menu_theme]);
+    ui_soft(x + w * 0.45f, y - h * 0.35f, w * 1.1f, h * 1.7f, w * 0.5f, w * 0.55f, MENU_GLOW[g_menu_theme]);
     ui_fill(x + 28.0f, y + 1.0f, w - 56.0f, 2.0f, 1.0f, 0x44FFFFFF);
     ui_ring(x, y, w, h, 32.0f, 1.5f, 0x66FFFFFF);
     /* the round button above the left corner */
     const float bx = x + 8.0f, by = y - 46.0f, bd = 34.0f;
     ui_soft(bx - 4.0f, by - 2.0f, bd + 8.0f, bd + 8.0f, bd * 0.5f + 4.0f, 10.0f, 0x44000000);
-    ui_fill(bx, by, bd, bd, bd * 0.5f, 0xCC163C8C);
+    ui_fill(bx, by, bd, bd, bd * 0.5f, MENU_BASE[g_menu_theme]);
     ui_ring(bx, by, bd, bd, bd * 0.5f, 1.2f, 0x80FFFFFF);
     for (int d = 0; d < 3; d++)
         ui_fill(bx + bd * 0.5f - 2.0f, by + 8.0f + d * 8.0f, 4.0f, 4.0f, 2.0f, 0xEEFFFFFF);
