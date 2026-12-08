@@ -20,6 +20,7 @@ int update_https_get(const char *url, UpdateBodyFn sink, void *ctx);
 
 /* the Mbed TLS code of the last TLS failure (0 when none); shown next to the step code */
 extern int update_tls_detail;
+extern char update_tls_sample[64];   /* the first bytes of a reply that was not HTTP */
 
 #ifdef __cplusplus
 }

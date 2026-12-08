@@ -24,6 +24,7 @@
 
 /* the Mbed TLS code of the last failure, shown on screen with the step code */
 int update_tls_detail = 0;
+char update_tls_sample[64] = "";
 
 static int net_send(void *ctx, const unsigned char *buf, size_t len)
 {
@@ -131,7 +132,15 @@ static int one_request(const char *url, UpdateBodyFn sink, void *ctx, char *next
         }
     }
     HttpHead h;
-    if (http_parse_head(head, head_end, &h) != 0) { rc = -36; goto done; }
+    if (http_parse_head(head, head_end, &h) != 0) {
+        /* the first bytes the server sent, printable only, so the screen can show what came back */
+        size_t k = 0;
+        for (; k < 60 && k < have; k++)
+            update_tls_sample[k] = (head[k] >= 32 && head[k] < 127) ? head[k] : '.';
+        update_tls_sample[k] = 0;
+        rc = -36;
+        goto done;
+    }
     if (http_is_redirect(h.status)) {
         if (strncasecmp(h.location, "https://", 8) != 0) { rc = -1; goto done; }
         snprintf(next, next_cap, "%s", h.location);
