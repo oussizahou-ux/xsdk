@@ -130,6 +130,7 @@ static int one_request(const char *url, UpdateBodyFn sink, void *ctx, char *next
     /* the body: the part that came with the head first, then the rest */
     size_t total = have - head_end;
     if (total > 0 && sink(ctx, (const uint8_t *)head + head_end, total) != 0) { rc = -7; goto done; }
+    unsigned char buf[4096];
     for (;;) {
         const int n = mbedtls_ssl_read(&ssl, buf, sizeof buf);
         if (n == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY || n == 0) break;
