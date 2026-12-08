@@ -122,7 +122,7 @@ static void run(void)
     struct { char buf[4096]; size_t len; } m;
     memset(&m, 0, sizeof m);
     int rc = update_https_get(UPDATE_MANIFEST, mem_sink, &m);
-    if (rc != 200) { say(0, COL_ERR, "Could not reach the update server (%d, detail %d)", rc, update_tls_detail); say(2, COL_DIM, "Press B to close"); return; }
+    if (rc != 200) { say(0, COL_ERR, "Could not reach the update server (%d, detail %d)", rc, update_tls_detail); if (update_tls_sample[0]) say(1, COL_TEXT, "Got: %s", update_tls_sample); say(2, COL_DIM, "Press B to close"); return; }
     UpdateInfo info;
     if (update_parse(m.buf, &info) != 0) { say(0, COL_ERR, "The update file is damaged"); say(2, COL_DIM, "Press B to close"); return; }
     char have[32];
