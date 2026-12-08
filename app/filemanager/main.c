@@ -122,7 +122,7 @@ static int g_font = 0;                        /* 0 built-in, 1 sans, 2 mono, 3 s
 static int g_bg = 0;                          /* the default background: 0..3 */
 static const int ICON_PX[3] = { 20, 24, 32 };
 static int g_set_cursor;
-enum { SET_LANG, SET_SOUND, SET_SOUNDSET, SET_WALL, SET_WALL_CLEAR, SET_ICONS, SET_MENU_THEME, SET_UPDATE, SET_FONT, SET_BG, SET_ACCENT, SET_FOLDER, SET_FOLDER_COLOR, SET_VIEW, SET_CLOSE, SET_COUNT };
+enum { SET_LANG, SET_SOUND, SET_SOUNDSET, SET_WALL, SET_WALL_CLEAR, SET_ICONS, SET_MENU_THEME, SET_FONT, SET_BG, SET_ACCENT, SET_FOLDER, SET_FOLDER_COLOR, SET_VIEW, SET_CLOSE, SET_COUNT };
 static int g_folder_style = 0;                /* 0 default icon, 1 the FLO picture, 2 the picture the user made */
 #ifndef UI_CLASSIC
 static void menu_glass(float x, float y, float w, float h);
@@ -1250,14 +1250,6 @@ static const char *settings_label(int item, char *buf, size_t cap)
     }
     case SET_FOLDER: snprintf(buf, cap, "Folder style: %s", g_folder_style == 2 ? "Mine" : g_folder_style ? "FLO" : "Default"); break;
     case SET_VIEW: snprintf(buf, cap, "View: %s", g_view_grid ? "Tiles" : "List"); break;
-    case SET_UPDATE:
-#ifdef UPDATE_TLS
-        if (g_upd_pending) snprintf(buf, cap, "Update %s available: A", g_upd.version);
-        else snprintf(buf, cap, "%s", "Check for update");
-#else
-        snprintf(buf, cap, "%s", "Updates: not in this build");
-#endif
-        break;
     case SET_MENU_THEME: {
         static const char *const mt[5] = { "Blue", "Dark", "Purple", "Green", "Warm" };
         snprintf(buf, cap, "Menu colour: %s", mt[g_menu_theme]);
@@ -1306,9 +1298,6 @@ static void settings_update(const Pad *p)
         case SET_FOLDER: g_folder_style = (g_folder_style + dir + 3) % 3; config_save(); break;
         case SET_VIEW: g_view_grid = !g_view_grid; config_save(); break;
         case SET_MENU_THEME: g_menu_theme = (g_menu_theme + dir + 5) % 5; config_save(); break;
-        case SET_UPDATE:
-            if (p->pressed & PAD_A) update_check_now();
-            break;
         case SET_WALL_CLEAR:
             if (p->pressed & PAD_A) {
 #ifndef UI_CLASSIC
@@ -1544,19 +1533,7 @@ static void draw_settings(void)
         }
 #endif
         if (i == g_set_cursor) put(x - 6, y + i * 30, COL_TITLE, ">");
-        if (i == SET_UPDATE) {
-            /* the update icon: a ring with an arrow pointing down into it */
-#ifndef UI_CLASSIC
-            const float ix = (float)x + 22.0f, iy = (float)(y + i * 30) - 4.0f;
-            ui_ring(ix, iy, 22.0f, 22.0f, 11.0f, 2.0f, 0xFFB9E6FF);
-            ui_fill(ix + 10.0f, iy + 5.0f, 2.0f, 9.0f, 1.0f, 0xFFB9E6FF);
-            ui_fill(ix + 6.5f, iy + 12.0f, 9.0f, 2.0f, 1.0f, 0xFFB9E6FF);
-            ui_flush();
-#endif
-            put(x + 56, y + i * 30, c, "%s", settings_label(i, label, sizeof label));
-        } else {
             put(x + 24, y + i * 30, c, "%s", settings_label(i, label, sizeof label));
-        }
     }
 #ifndef UI_CLASSIC
     if (g_modern) {
