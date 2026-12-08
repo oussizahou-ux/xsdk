@@ -22,6 +22,9 @@
 
 #include "update_http.h"
 
+/* the Mbed TLS code of the last failure, shown on screen with the step code */
+int update_tls_detail = 0;
+
 static int net_send(void *ctx, const unsigned char *buf, size_t len)
 {
     const int fd = *(const int *)ctx;
@@ -74,21 +77,32 @@ static int one_request(const char *url, UpdateBodyFn sink, void *ctx, char *next
     mbedtls_entropy_init(&ent);
     mbedtls_ctr_drbg_init(&drbg);
     int rc = -3;
-    if (mbedtls_ctr_drbg_seed(&drbg, mbedtls_entropy_func, &ent, (const unsigned char *)"files-oussi", 11) != 0)
+    if ((update_tls_detail = mbedtls_ctr_drbg_seed(&drbg, mbedtls_entropy_func, &ent, (const unsigned char *)"files-oussi", 11)) != 0) {
+        rc = -30;                                   /* seeding the random numbers */
         goto done;
-    if (mbedtls_ssl_config_defaults(&conf, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM,
-                                    MBEDTLS_SSL_PRESET_DEFAULT) != 0)
+    }
+    if ((update_tls_detail = mbedtls_ssl_config_defaults(&conf, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM,
+                                                         MBEDTLS_SSL_PRESET_DEFAULT)) != 0) {
+        update_tls_detail = 0;
+        rc = -31;                                   /* the TLS settings */
         goto done;
+    }
     mbedtls_ssl_conf_rng(&conf, mbedtls_ctr_drbg_random, &drbg);
     /* TODO: load the root certificate of github.com and use MBEDTLS_SSL_VERIFY_REQUIRED. Until then the
      * download is not checked for the server's identity; the SHA-256 in update.txt still checks the file itself. */
     mbedtls_ssl_conf_authmode(&conf, MBEDTLS_SSL_VERIFY_NONE);
-    if (mbedtls_ssl_setup(&ssl, &conf) != 0)
+    if ((update_tls_detail = mbedtls_ssl_setup(&ssl, &conf)) != 0) {
+        rc = -32;                                   /* starting the connection */
         goto done;
+    }
     mbedtls_ssl_set_hostname(&ssl, host);
     mbedtls_ssl_set_bio(&ssl, (void *)&fd, net_send, net_recv, NULL);
     while ((rc = mbedtls_ssl_handshake(&ssl)) != 0) {
-        if (rc != MBEDTLS_ERR_SSL_WANT_READ && rc != MBEDTLS_ERR_SSL_WANT_WRITE) { rc = -3; goto done; }
+        if (rc != MBEDTLS_ERR_SSL_WANT_READ && rc != MBEDTLS_ERR_SSL_WANT_WRITE) {
+            update_tls_detail = rc;
+            rc = -33;                               /* the handshake with the server */
+            goto done;
+        }
     }
 
     char req[1024];
@@ -117,7 +131,7 @@ static int one_request(const char *url, UpdateBodyFn sink, void *ctx, char *next
         }
     }
     HttpHead h;
-    if (http_parse_head(head, head_end, &h) != 0) { rc = -3; goto done; }
+    if (http_parse_head(head, head_end, &h) != 0) { rc = -36; goto done; }
     if (http_is_redirect(h.status)) {
         if (strncasecmp(h.location, "https://", 8) != 0) { rc = -1; goto done; }
         snprintf(next, next_cap, "%s", h.location);
@@ -134,7 +148,7 @@ static int one_request(const char *url, UpdateBodyFn sink, void *ctx, char *next
     for (;;) {
         const int n = mbedtls_ssl_read(&ssl, buf, sizeof buf);
         if (n == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY || n == 0) break;
-        if (n < 0) { rc = -3; goto done; }
+        if (n < 0) { update_tls_detail = n; rc = -35; goto done; }
         if (sink(ctx, buf, (size_t)n) != 0) { rc = -7; goto done; }
         total += (size_t)n;
     }

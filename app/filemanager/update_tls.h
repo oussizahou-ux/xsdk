@@ -18,6 +18,9 @@ typedef int (*UpdateBodyFn)(void *ctx, const uint8_t *data, size_t len);
  * -6 too many redirects, -7 the sink refused the data. */
 int update_https_get(const char *url, UpdateBodyFn sink, void *ctx);
 
+/* the Mbed TLS code of the last TLS failure (0 when none); shown next to the step code */
+extern int update_tls_detail;
+
 #ifdef __cplusplus
 }
 #endif
