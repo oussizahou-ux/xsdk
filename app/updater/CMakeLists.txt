@@ -13,7 +13,11 @@ add_executable(FILES_oussi_updater
     ${FM}/update_http.c
     ${FM}/update_tls.c
     ${FM}/crypto.c
-    ${FM}/fileops.c)
+    ${FM}/fileops.c
+    ${FM}/zipcore.c
+    ${FM}/zipwrite.c
+    ${FM}/lzma.c
+    ${FM}/sevenzip.c)
 set_target_properties(FILES_oussi_updater PROPERTIES C_STANDARD 17 C_EXTENSIONS ON)
 target_compile_definitions(FILES_oussi_updater PRIVATE UPDATE_TLS)
 target_include_directories(FILES_oussi_updater PRIVATE ${FM} ${CMAKE_CURRENT_SOURCE_DIR}/../../core ${MBEDTLS_DIR}/include)
