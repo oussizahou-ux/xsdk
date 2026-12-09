@@ -139,6 +139,9 @@ static UpdateInfo g_upd;
 static int g_upd_pending;
 #endif
 static void update_check_now(void);
+#ifndef UI_CLASSIC
+static void dl_open(void);
+#endif
 static void draw_frame(void);
 static uint32_t g_scr_w = 1280, g_scr_h = 720;   /* the screen size, set when it opens */
 /* the newest release's update.txt: GitHub gives the file of the latest release at this address */
@@ -1301,7 +1304,7 @@ static void settings_update(const Pad *p)
         case SET_VIEW: g_view_grid = !g_view_grid; config_save(); break;
         case SET_DOWNLOAD:
 #ifndef UI_CLASSIC
-            if (p->pressed & PAD_A) { g_mode = MODE_DOWNLOAD; sfx(SFX_SELECT); }
+            if (p->pressed & PAD_A) { dl_open(); sfx(SFX_SELECT); }
 #endif
             break;
         case SET_MENU_THEME: g_menu_theme = (g_menu_theme + dir + 5) % 5; config_save(); break;
@@ -1903,16 +1906,72 @@ static void draw_editor(void)
 
 #ifndef UI_CLASSIC
 /* ------------------------------------------------------------ download screen
- * A link is typed on the keyboard (A types, B deletes, Y clears), X starts the download. Only http:// links.
- * The file goes to hdd:/FLO/DOWNLOAD. Back closes the screen. */
+ * Type a link (http:// or https://) on the keyboard. The top row has quick pieces: A adds one.
+ * A types a character, B deletes, LB copies the link, Y pastes the copy, RB clears, X downloads.
+ * Start moves to the history of earlier links on the right (UP/DOWN choose, A loads one, Start goes back).
+ * The file goes to hdd:/FLO/DOWNLOAD. Back closes. */
 #define DL_DIR "hdd:/FLO/DOWNLOAD"
+#define DL_HIST "hdd:/FLO/DOWNLOAD/history.txt"
+#define DL_HIST_MAX 20
 static char g_dl_url[512];
 static int g_dl_len;
-static int g_dl_kr, g_dl_kc;
+static int g_dl_kr, g_dl_kc;               /* row 0 is the quick pieces, rows 1..5 are the characters */
 static char g_dl_status[200];
 static uint32_t g_dl_col = 0xFFE8EDF5;
 static unsigned long g_dl_done;
+static char g_dl_clip[512];
+static char g_hist[DL_HIST_MAX][512];
+static int g_hist_n, g_hist_loaded, g_hist_focus, g_hist_cur;
 static const char *const DL_KEYS[5] = { "1234567890", "abcdefghij", "klmnopqrst", "uvwxyz_-.@", ":/?=&%+#~" };
+static const char *const DL_SNIPS[5] = { "https://files.catbox.moe", "https://", "http://", ".com", "www." };
+
+static int dl_row_len(int r)
+{
+    return r == 0 ? 5 : (int)strlen(DL_KEYS[r - 1]);
+}
+
+static void dl_history_save(void)
+{
+    fo_mkdirs(DL_DIR);
+    FILE *f = fopen(DL_HIST, "w");
+    if (!f) return;
+    for (int i = 0; i < g_hist_n; i++) fprintf(f, "%s\n", g_hist[i]);
+    fclose(f);
+}
+
+static void dl_history_load(void)
+{
+    g_hist_n = 0;
+    FILE *f = fopen(DL_HIST, "r");
+    if (!f) return;
+    char line[512];
+    while (g_hist_n < DL_HIST_MAX && fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (line[0]) snprintf(g_hist[g_hist_n++], 512, "%s", line);
+    }
+    fclose(f);
+}
+
+/* puts the link at the top of the history (no repeats) and saves it */
+static void dl_history_add(const char *url)
+{
+    int at = -1;
+    for (int i = 0; i < g_hist_n; i++) if (!strcmp(g_hist[i], url)) at = i;
+    if (at < 0) {
+        if (g_hist_n < DL_HIST_MAX) g_hist_n++;
+        at = g_hist_n - 1;
+    }
+    for (int i = at; i > 0; i--) memcpy(g_hist[i], g_hist[i - 1], 512);
+    snprintf(g_hist[0], 512, "%s", url);
+    dl_history_save();
+}
+
+static void dl_open(void)
+{
+    if (!g_hist_loaded) { dl_history_load(); g_hist_loaded = 1; }
+    g_hist_focus = 0;
+    g_mode = MODE_DOWNLOAD;
+}
 
 static void dl_name_from(const char *url, char out[128])
 {
@@ -1939,24 +1998,52 @@ static void draw_download_screen(void)
     ui_fill(0.0f, 0.0f, 1280.0f, 720.0f, 0.0f, 0xFF070B14);
     menu_glass(60.0f, 60.0f, 1160.0f, 600.0f);
     put(100, 90, COL_TITLE, "Download");
-    char shown[140];
+    char shown[110];
     const int len = (int)strlen(g_dl_url);
-    snprintf(shown, sizeof shown, "%s", len > 130 ? g_dl_url + (len - 130) : g_dl_url);
-    put(100, 150, COL_TEXT, "%s_", shown[0] ? shown : "type a link starting with http://");
-    put(100, 200, g_dl_col, "%s", g_dl_status);
+    snprintf(shown, sizeof shown, "%s", len > 100 ? g_dl_url + (len - 100) : g_dl_url);
+    put(100, 150, COL_TEXT, "%s_", shown[0] ? shown : "type a link, or pick one from the history");
+    put(100, 190, g_dl_col, "%s", g_dl_status);
+    /* the quick pieces, one row */
+    int x = 100;
+    for (int c = 0; c < 5; c++) {
+        const int w = (int)strlen(DL_SNIPS[c]) * 9 + 20;
+        if (g_dl_kr == 0 && c == g_dl_kc) {
+            selection_pill((float)x - 8.0f, 252.0f, (float)w, 32.0f, 10.0f);
+            ui_flush();
+        }
+        put(x, 258, COL_MARK, "%s", DL_SNIPS[c]);
+        x += w + 10;
+    }
+    /* the characters */
     for (int r = 0; r < 5; r++) {
         const int len2 = (int)strlen(DL_KEYS[r]);
         for (int c = 0; c < len2; c++) {
-            const int x = 130 + c * 44, y = 300 + r * 44;
-            if (r == g_dl_kr && c == g_dl_kc) {
-                selection_pill((float)x - 8.0f, (float)y - 6.0f, 36.0f, 32.0f, 10.0f);
+            const int cx = 100 + c * 44, y = 320 + r * 44;
+            if (g_dl_kr == r + 1 && c == g_dl_kc) {
+                selection_pill((float)cx - 8.0f, (float)y - 6.0f, 36.0f, 32.0f, 10.0f);
                 ui_flush();
             }
             char one[2] = { DL_KEYS[r][c], 0 };
-            put(x, y, COL_TEXT, "%s", one);
+            put(cx, y, COL_TEXT, "%s", one);
         }
     }
-    put(100, 620, COL_DIM, "A type  B delete  Y clear  X download  Back close");
+    /* the history, in the empty half on the right */
+    ui_fill(700.0f, 130.0f, 440.0f, 470.0f, 18.0f, 0x33101828);
+    put(724, 146, COL_TITLE, "History");
+    if (g_hist_n == 0)
+        put(724, 190, COL_DIM, "no links yet");
+    for (int i = 0; i < g_hist_n && i < 12; i++) {
+        const int y = 190 + i * 30;
+        if (g_hist_focus && i == g_hist_cur) {
+            selection_pill(716.0f, (float)y - 6.0f, 404.0f, 28.0f, 12.0f);
+            ui_flush();
+        }
+        char shortened[52];
+        const int l = (int)strlen(g_hist[i]);
+        snprintf(shortened, sizeof shortened, "%s", l > 50 ? g_hist[i] + (l - 50) : g_hist[i]);
+        put(724, y, g_hist_focus && i == g_hist_cur ? COL_TITLE : COL_TEXT, "%s", shortened);
+    }
+    put(100, 650, COL_DIM, "A type  B delete  LB copy  Y paste  RB clear  X download  Start history  Back close");
     ui_flush();
 }
 
@@ -1988,12 +2075,15 @@ static int dl_sink(void *ctx, const uint8_t *d, size_t n)
 
 static void dl_start(void)
 {
-    if (strncmp(g_dl_url, "http://", 7) != 0) {
-        snprintf(g_dl_status, sizeof g_dl_status, "%s", "The link must start with http://");
+    const int is_http = strncmp(g_dl_url, "http://", 7) == 0;
+    const int is_https = strncmp(g_dl_url, "https://", 8) == 0;
+    if (!is_http && !is_https) {
+        snprintf(g_dl_status, sizeof g_dl_status, "%s", "The link must start with http:// or https://");
         g_dl_col = COL_ERR;
         sfx(SFX_ERROR);
         return;
     }
+    dl_history_add(g_dl_url);
     char name[128], path[700];
     dl_name_from(g_dl_url, name);
     fo_mkdirs("hdd:/FLO");
@@ -2010,7 +2100,16 @@ static void dl_start(void)
     snprintf(g_dl_status, sizeof g_dl_status, "%s", "Connecting...");
     g_dl_col = COL_TEXT;
     dl_progress_frame();
-    const int rc = net_http_get(g_dl_url, dl_sink, f);
+    int rc;
+    if (is_http) {
+        rc = net_http_get(g_dl_url, dl_sink, f);
+    } else {
+#ifdef UPDATE_TLS
+        rc = update_https_get(g_dl_url, dl_sink, f);
+#else
+        rc = -9;                                     /* this build has no TLS */
+#endif
+    }
     fclose(f);
     if (rc == 200) {
         snprintf(g_dl_status, sizeof g_dl_status, "Done: %s (%lu KB) in FLO/DOWNLOAD", name, g_dl_done / 1024);
@@ -2018,7 +2117,10 @@ static void dl_start(void)
         sfx(SFX_DONE);
     } else {
         remove(path);
-        snprintf(g_dl_status, sizeof g_dl_status, "Download failed (%d)", rc);
+        if (rc == -9)
+            snprintf(g_dl_status, sizeof g_dl_status, "%s", "https needs the TLS build of the app");
+        else
+            snprintf(g_dl_status, sizeof g_dl_status, "Download failed (%d)", rc);
         g_dl_col = COL_ERR;
         sfx(SFX_ERROR);
     }
@@ -2026,14 +2128,60 @@ static void dl_start(void)
 
 static void download_update(const Pad *p)
 {
-    const int rowlen = (int)strlen(DL_KEYS[g_dl_kr]);
-    if (p->pressed & PAD_UP) { g_dl_kr = g_dl_kr > 0 ? g_dl_kr - 1 : 4; if (g_dl_kc >= (int)strlen(DL_KEYS[g_dl_kr])) g_dl_kc = (int)strlen(DL_KEYS[g_dl_kr]) - 1; sfx(SFX_MOVE); }
-    if (p->pressed & PAD_DOWN) { g_dl_kr = g_dl_kr < 4 ? g_dl_kr + 1 : 0; if (g_dl_kc >= (int)strlen(DL_KEYS[g_dl_kr])) g_dl_kc = (int)strlen(DL_KEYS[g_dl_kr]) - 1; sfx(SFX_MOVE); }
-    if (p->pressed & PAD_LEFT) { g_dl_kc = g_dl_kc > 0 ? g_dl_kc - 1 : rowlen - 1; sfx(SFX_MOVE); }
-    if (p->pressed & PAD_RIGHT) { g_dl_kc = g_dl_kc + 1 < rowlen ? g_dl_kc + 1 : 0; sfx(SFX_MOVE); }
-    if (p->pressed & PAD_A && g_dl_len + 1 < (int)sizeof g_dl_url) { g_dl_url[g_dl_len++] = DL_KEYS[g_dl_kr][g_dl_kc]; g_dl_url[g_dl_len] = 0; }
+    if (p->pressed & PAD_START) {
+        if (g_hist_n == 0 && !g_hist_focus) {
+            snprintf(g_dl_status, sizeof g_dl_status, "%s", "No history yet");
+            g_dl_col = COL_DIM;
+        } else {
+            g_hist_focus = !g_hist_focus;
+            g_hist_cur = 0;
+        }
+        sfx(SFX_MOVE);
+    }
+    if (g_hist_focus) {
+        if (p->pressed & PAD_UP && g_hist_n) g_hist_cur = g_hist_cur > 0 ? g_hist_cur - 1 : g_hist_n - 1;
+        if (p->pressed & PAD_DOWN && g_hist_n) g_hist_cur = g_hist_cur + 1 < g_hist_n ? g_hist_cur + 1 : 0;
+        if (p->pressed & PAD_A && g_hist_n) {
+            snprintf(g_dl_url, sizeof g_dl_url, "%s", g_hist[g_hist_cur]);
+            g_dl_len = (int)strlen(g_dl_url);
+            g_hist_focus = 0;
+            snprintf(g_dl_status, sizeof g_dl_status, "%s", "Loaded from the history");
+            g_dl_col = COL_TEXT;
+            sfx(SFX_SELECT);
+        }
+        if (p->pressed & PAD_BACK) { g_mode = MODE_BROWSE; sfx(SFX_BACK); }
+        return;
+    }
+    const int rows = 6;
+    if (p->pressed & PAD_UP) { g_dl_kr = g_dl_kr > 0 ? g_dl_kr - 1 : rows - 1; if (g_dl_kc >= dl_row_len(g_dl_kr)) g_dl_kc = dl_row_len(g_dl_kr) - 1; sfx(SFX_MOVE); }
+    if (p->pressed & PAD_DOWN) { g_dl_kr = g_dl_kr < rows - 1 ? g_dl_kr + 1 : 0; if (g_dl_kc >= dl_row_len(g_dl_kr)) g_dl_kc = dl_row_len(g_dl_kr) - 1; sfx(SFX_MOVE); }
+    if (p->pressed & PAD_LEFT) { g_dl_kc = g_dl_kc > 0 ? g_dl_kc - 1 : dl_row_len(g_dl_kr) - 1; sfx(SFX_MOVE); }
+    if (p->pressed & PAD_RIGHT) { g_dl_kc = g_dl_kc + 1 < dl_row_len(g_dl_kr) ? g_dl_kc + 1 : 0; sfx(SFX_MOVE); }
+    if (p->pressed & PAD_A) {
+        if (g_dl_kr == 0) {
+            const char *piece = DL_SNIPS[g_dl_kc];
+            for (const char *c = piece; *c && g_dl_len + 1 < (int)sizeof g_dl_url; c++) g_dl_url[g_dl_len++] = *c;
+            g_dl_url[g_dl_len] = 0;
+        } else if (g_dl_len + 1 < (int)sizeof g_dl_url) {
+            g_dl_url[g_dl_len++] = DL_KEYS[g_dl_kr - 1][g_dl_kc];
+            g_dl_url[g_dl_len] = 0;
+        }
+    }
     if (p->pressed & PAD_B && g_dl_len > 0) { g_dl_url[--g_dl_len] = 0; }
-    if (p->pressed & PAD_Y) { g_dl_len = 0; g_dl_url[0] = 0; }
+    if (p->pressed & PAD_LB) {
+        snprintf(g_dl_clip, sizeof g_dl_clip, "%s", g_dl_url);
+        snprintf(g_dl_status, sizeof g_dl_status, "Copied %d characters", (int)strlen(g_dl_clip));
+        g_dl_col = COL_MARK;
+        sfx(SFX_MARK);
+    }
+    if (p->pressed & PAD_Y) {
+        for (const char *c = g_dl_clip; *c && g_dl_len + 1 < (int)sizeof g_dl_url; c++) g_dl_url[g_dl_len++] = *c;
+        g_dl_url[g_dl_len] = 0;
+        snprintf(g_dl_status, sizeof g_dl_status, "%s", "Pasted");
+        g_dl_col = COL_TEXT;
+        sfx(SFX_DONE);
+    }
+    if (p->pressed & PAD_RB) { g_dl_len = 0; g_dl_url[0] = 0; }
     if (p->pressed & PAD_X) dl_start();
     if (p->pressed & PAD_BACK) { g_mode = MODE_BROWSE; sfx(SFX_BACK); }
 }
