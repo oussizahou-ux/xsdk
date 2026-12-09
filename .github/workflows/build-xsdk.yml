@@ -79,10 +79,14 @@ jobs:
         run: |
           set -euxo pipefail
           mkdir -p out
+          TLS=()
+          if [ -f "$HOME/mbedtls-xenon-install/lib/libmbedtls.a" ]; then
+            TLS=(-DUPDATE_TLS=ON "-DMBEDTLS_DIR=$HOME/mbedtls-xenon-install")
+          fi
           cmake -S app/filemanager -B build/glass -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/xsdk.cmake" \
             -DXSDK_TOOLCHAIN="$HOME/xsdk-gcc" \
-            -DCMAKE_BUILD_TYPE=RelWithDebInfo
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo "${TLS[@]}"
           cmake --build build/glass 2>&1 | tee out/glass-build.log
           cp build/glass/FILES_oussi.xex "out/FILES oussi.xex"
 
