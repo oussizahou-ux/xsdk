@@ -29,6 +29,7 @@
 #include "music.h"
 #include "wallpaper.h"
 #include "update.h"
+#include "net_http.h"
 #include "update_http.h"
 #ifdef UPDATE_TLS
 #include "update_tls.h"
@@ -122,7 +123,7 @@ static int g_font = 0;                        /* 0 built-in, 1 sans, 2 mono, 3 s
 static int g_bg = 0;                          /* the default background: 0..3 */
 static const int ICON_PX[3] = { 20, 24, 32 };
 static int g_set_cursor;
-enum { SET_LANG, SET_SOUND, SET_SOUNDSET, SET_WALL, SET_WALL_CLEAR, SET_ICONS, SET_MENU_THEME, SET_FONT, SET_BG, SET_ACCENT, SET_FOLDER, SET_FOLDER_COLOR, SET_VIEW, SET_CLOSE, SET_COUNT };
+enum { SET_LANG, SET_SOUND, SET_SOUNDSET, SET_WALL, SET_WALL_CLEAR, SET_ICONS, SET_MENU_THEME, SET_FONT, SET_BG, SET_ACCENT, SET_FOLDER, SET_FOLDER_COLOR, SET_VIEW, SET_DOWNLOAD, SET_CLOSE, SET_COUNT };
 static int g_folder_style = 0;                /* 0 default icon, 1 the FLO picture, 2 the picture the user made */
 #ifndef UI_CLASSIC
 static void menu_glass(float x, float y, float w, float h);
@@ -837,7 +838,7 @@ static Pad read_pad(void)
 
 /* ------------------------------------------------------------ modes */
 
-typedef enum { MODE_BROWSE, MODE_MENU, MODE_CONFIRM, MODE_BUSY, MODE_PASSWORD, MODE_PICK_WALL, MODE_SETTINGS, MODE_MUSIC, MODE_UPDATE } Mode;
+typedef enum { MODE_BROWSE, MODE_MENU, MODE_CONFIRM, MODE_BUSY, MODE_PASSWORD, MODE_PICK_WALL, MODE_SETTINGS, MODE_MUSIC, MODE_UPDATE, MODE_EDITOR, MODE_DOWNLOAD } Mode;
 
 typedef enum {
     M_COPY, M_MOVE, M_PASTE, M_NEWDIR, M_MARKALL, M_UNMARK, M_MAKEZIP, M_UNZIP, M_WALL, M_SOUND, M_LANG, M_DELETE, M_CLOSE, M_COUNT
@@ -1250,6 +1251,7 @@ static const char *settings_label(int item, char *buf, size_t cap)
     }
     case SET_FOLDER: snprintf(buf, cap, "Folder style: %s", g_folder_style == 2 ? "Mine" : g_folder_style ? "FLO" : "Default"); break;
     case SET_VIEW: snprintf(buf, cap, "View: %s", g_view_grid ? "Tiles" : "List"); break;
+    case SET_DOWNLOAD: snprintf(buf, cap, "%s", "Download"); break;
     case SET_MENU_THEME: {
         static const char *const mt[5] = { "Blue", "Dark", "Purple", "Green", "Warm" };
         snprintf(buf, cap, "Menu colour: %s", mt[g_menu_theme]);
@@ -1297,6 +1299,11 @@ static void settings_update(const Pad *p)
         case SET_ACCENT: g_accent = (g_accent + dir + 4) % 4; config_save(); break;
         case SET_FOLDER: g_folder_style = (g_folder_style + dir + 3) % 3; config_save(); break;
         case SET_VIEW: g_view_grid = !g_view_grid; config_save(); break;
+        case SET_DOWNLOAD:
+#ifndef UI_CLASSIC
+            if (p->pressed & PAD_A) { g_mode = MODE_DOWNLOAD; sfx(SFX_SELECT); }
+#endif
+            break;
         case SET_MENU_THEME: g_menu_theme = (g_menu_theme + dir + 5) % 5; config_save(); break;
         case SET_WALL_CLEAR:
             if (p->pressed & PAD_A) {
@@ -1773,8 +1780,277 @@ static void open_music(void)
 }
 #endif
 
+
+static bool is_txt(const char *name)
+{
+    const size_t l = strlen(name);
+    return l > 4 && !strcasecmp(name + l - 4, ".txt");
+}
+
+#ifndef UI_CLASSIC
+/* ------------------------------------------------------------ text editor
+ * Opens a .txt file. The keyboard is on the screen: A types, B deletes, LB new line, RB space,
+ * X copies the whole text, Y pastes it at the end, Start saves, Back closes. */
+static char g_ed_text[4096];
+static int g_ed_len;
+static char g_ed_path[FO_PATH];
+static char g_ed_clip[4096];
+static int g_ed_clip_len;
+static int g_ed_kr, g_ed_kc;
+static const char *const ED_KEYS[5] = { "1234567890", "abcdefghij", "klmnopqrst", "uvwxyz_-.@", ":/?=&%+#~" };
+
+static void open_editor(const char *path)
+{
+    snprintf(g_ed_path, sizeof g_ed_path, "%s", path);
+    g_ed_len = 0;
+    g_ed_text[0] = 0;
+    FILE *f = fopen(path, "rb");
+    if (f) {
+        g_ed_len = (int)fread(g_ed_text, 1, sizeof g_ed_text - 1, f);
+        if (g_ed_len < 0) g_ed_len = 0;
+        g_ed_text[g_ed_len] = 0;
+        fclose(f);
+    }
+    g_ed_kr = 0;
+    g_ed_kc = 0;
+    g_mode = MODE_EDITOR;
+    set_status(COL_DIM, "%s", "Editor: A types, Start saves, Back closes");
+}
+
+static void ed_add(char c)
+{
+    if (g_ed_len + 1 < (int)sizeof g_ed_text) {
+        g_ed_text[g_ed_len++] = c;
+        g_ed_text[g_ed_len] = 0;
+    }
+}
+
+static void editor_update(const Pad *p)
+{
+    const int rowlen = (int)strlen(ED_KEYS[g_ed_kr]);
+    if (p->pressed & PAD_UP) { g_ed_kr = g_ed_kr > 0 ? g_ed_kr - 1 : 4; if (g_ed_kc >= (int)strlen(ED_KEYS[g_ed_kr])) g_ed_kc = (int)strlen(ED_KEYS[g_ed_kr]) - 1; sfx(SFX_MOVE); }
+    if (p->pressed & PAD_DOWN) { g_ed_kr = g_ed_kr < 4 ? g_ed_kr + 1 : 0; if (g_ed_kc >= (int)strlen(ED_KEYS[g_ed_kr])) g_ed_kc = (int)strlen(ED_KEYS[g_ed_kr]) - 1; sfx(SFX_MOVE); }
+    if (p->pressed & PAD_LEFT) { g_ed_kc = g_ed_kc > 0 ? g_ed_kc - 1 : rowlen - 1; sfx(SFX_MOVE); }
+    if (p->pressed & PAD_RIGHT) { g_ed_kc = g_ed_kc + 1 < rowlen ? g_ed_kc + 1 : 0; sfx(SFX_MOVE); }
+    if (p->pressed & PAD_A) ed_add(ED_KEYS[g_ed_kr][g_ed_kc]);
+    if (p->pressed & PAD_RB) ed_add(' ');
+    if (p->pressed & PAD_LB) ed_add('\n');
+    if (p->pressed & PAD_B && g_ed_len > 0) { g_ed_text[--g_ed_len] = 0; }
+    if (p->pressed & PAD_X) {
+        memcpy(g_ed_clip, g_ed_text, (size_t)g_ed_len + 1);
+        g_ed_clip_len = g_ed_len;
+        set_status(COL_MARK, "Copied %d characters", g_ed_len);
+        sfx(SFX_MARK);
+    }
+    if (p->pressed & PAD_Y) {
+        for (int i = 0; i < g_ed_clip_len; i++) ed_add(g_ed_clip[i]);
+        set_status(COL_MARK, "Pasted %d characters", g_ed_clip_len);
+        sfx(SFX_DONE);
+    }
+    if (p->pressed & PAD_START) {
+        FILE *f = fopen(g_ed_path, "wb");
+        if (f) {
+            fwrite(g_ed_text, 1, (size_t)g_ed_len, f);
+            fclose(f);
+            set_status(COL_MARK, "%s", T(S_DONE));
+            sfx(SFX_DONE);
+        } else {
+            set_status(COL_ERR, "%s", "Could not save the file");
+            sfx(SFX_ERROR);
+        }
+    }
+    if (p->pressed & PAD_BACK) {
+        g_mode = MODE_BROWSE;
+        sfx(SFX_BACK);
+    }
+}
+
+static void draw_editor(void)
+{
+    ui_fill(0.0f, 0.0f, 1280.0f, 720.0f, 0.0f, 0xFF0A0F18);
+    ui_flush();
+    put(60, 40, COL_TITLE, "%s", g_ed_path);
+    /* the last lines of the text, so the end is always visible */
+    int lines = 0;
+    for (int i = 0; i < g_ed_len; i++) if (g_ed_text[i] == '\n') lines++;
+    int skip = lines > 11 ? lines - 11 : 0;
+    int row = 0, col = 0;
+    for (int i = 0; i < g_ed_len; i++) {
+        const char c = g_ed_text[i];
+        if (c == '\n') { row++; col = 0; continue; }
+        if (row >= skip && row - skip < 11 && col < 110) {
+            char one[2] = { c, 0 };
+            put(60 + col * 11, 90 + (row - skip) * 26, COL_TEXT, "%s", one);
+        }
+        col++;
+    }
+    put(60 + (col < 110 ? col : 110) * 11, 90 + (row - skip < 11 ? row - skip : 10) * 26, COL_MARK, "_");
+    for (int r = 0; r < 5; r++) {
+        const int len = (int)strlen(ED_KEYS[r]);
+        for (int c = 0; c < len; c++) {
+            const int x = 120 + c * 44, y = 470 + r * 40;
+            if (r == g_ed_kr && c == g_ed_kc) {
+                selection_pill((float)x - 8.0f, (float)y - 6.0f, 36.0f, 32.0f, 10.0f);
+                ui_flush();
+            }
+            char one[2] = { ED_KEYS[r][c], 0 };
+            put(x, y, COL_TEXT, "%s", one);
+        }
+    }
+    put(60, 670, COL_DIM, "A type  B delete  LB newline  RB space  X copy  Y paste  Start save  Back close");
+}
+#endif
+
+#ifndef UI_CLASSIC
+/* ------------------------------------------------------------ download screen
+ * A link is typed on the keyboard (A types, B deletes, Y clears), X starts the download. Only http:// links.
+ * The file goes to hdd:/FLO/DOWNLOAD. Back closes the screen. */
+#define DL_DIR "hdd:/FLO/DOWNLOAD"
+static char g_dl_url[512];
+static int g_dl_len;
+static int g_dl_kr, g_dl_kc;
+static char g_dl_status[200];
+static uint32_t g_dl_col = 0xFFE8EDF5;
+static unsigned long g_dl_done;
+static const char *const DL_KEYS[5] = { "1234567890", "abcdefghij", "klmnopqrst", "uvwxyz_-.@", ":/?=&%+#~" };
+
+static void dl_name_from(const char *url, char out[128])
+{
+    snprintf(out, 128, "download.bin");
+    char tmp[512];
+    snprintf(tmp, sizeof tmp, "%s", url);
+    char *q = strchr(tmp, '?');
+    if (q) *q = 0;
+    char *slash = strrchr(tmp, '/');
+    if (!slash || !slash[1]) return;
+    char clean[128];
+    int k = 0;
+    for (const char *c = slash + 1; *c && k < 100; c++) {
+        const char ch = *c;
+        if (ch == '/' || ch == '\\' || ch == ':' || ch == '*' || ch == '?' || ch == '"' || ch == '<' || ch == '>' || ch == '|') continue;
+        clean[k++] = ch;
+    }
+    clean[k] = 0;
+    if (k) snprintf(out, 128, "%s", clean);
+}
+
+static void draw_download_screen(void)
+{
+    ui_fill(0.0f, 0.0f, 1280.0f, 720.0f, 0.0f, 0xFF070B14);
+    menu_glass(60.0f, 60.0f, 1160.0f, 600.0f);
+    put(100, 90, COL_TITLE, "Download");
+    char shown[140];
+    const int len = (int)strlen(g_dl_url);
+    snprintf(shown, sizeof shown, "%s", len > 130 ? g_dl_url + (len - 130) : g_dl_url);
+    put(100, 150, COL_TEXT, "%s_", shown[0] ? shown : "type a link starting with http://");
+    put(100, 200, g_dl_col, "%s", g_dl_status);
+    for (int r = 0; r < 5; r++) {
+        const int len2 = (int)strlen(DL_KEYS[r]);
+        for (int c = 0; c < len2; c++) {
+            const int x = 130 + c * 44, y = 300 + r * 44;
+            if (r == g_dl_kr && c == g_dl_kc) {
+                selection_pill((float)x - 8.0f, (float)y - 6.0f, 36.0f, 32.0f, 10.0f);
+                ui_flush();
+            }
+            char one[2] = { DL_KEYS[r][c], 0 };
+            put(x, y, COL_TEXT, "%s", one);
+        }
+    }
+    put(100, 620, COL_DIM, "A type  B delete  Y clear  X download  Back close");
+    ui_flush();
+}
+
+/* one frame of the download screen, shown during the download */
+static void dl_progress_frame(void)
+{
+    uint32_t address;
+    if (!NT_SUCCESS(xsdk_present_begin(&address, 5000)))
+        return;
+    xsdk_gpu_set_target(g_scr_w, g_scr_h);
+    ui_begin_frame(g_scr_w, g_scr_h);
+    draw_download_screen();
+    xsdk_gpu_resolve(address, g_scr_w, g_scr_h, COL_BG);
+    xsdk_present_end();
+}
+
+static int dl_sink(void *ctx, const uint8_t *d, size_t n)
+{
+    FILE *f = ctx;
+    if (fwrite(d, 1, n, f) != n) return 1;
+    unsigned long before = g_dl_done;
+    g_dl_done += (unsigned long)n;
+    if (g_dl_done / (256 * 1024) != before / (256 * 1024)) {
+        snprintf(g_dl_status, sizeof g_dl_status, "Downloading... %lu KB", g_dl_done / 1024);
+        dl_progress_frame();
+    }
+    return 0;
+}
+
+static void dl_start(void)
+{
+    if (strncmp(g_dl_url, "http://", 7) != 0) {
+        snprintf(g_dl_status, sizeof g_dl_status, "%s", "The link must start with http://");
+        g_dl_col = COL_ERR;
+        sfx(SFX_ERROR);
+        return;
+    }
+    char name[128], path[700];
+    dl_name_from(g_dl_url, name);
+    fo_mkdirs("hdd:/FLO");
+    fo_mkdirs(DL_DIR);
+    snprintf(path, sizeof path, "%s/%s", DL_DIR, name);
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        snprintf(g_dl_status, sizeof g_dl_status, "%s", "Cannot write to the download folder");
+        g_dl_col = COL_ERR;
+        sfx(SFX_ERROR);
+        return;
+    }
+    g_dl_done = 0;
+    snprintf(g_dl_status, sizeof g_dl_status, "%s", "Connecting...");
+    g_dl_col = COL_TEXT;
+    dl_progress_frame();
+    const int rc = net_http_get(g_dl_url, dl_sink, f);
+    fclose(f);
+    if (rc == 200) {
+        snprintf(g_dl_status, sizeof g_dl_status, "Done: %s (%lu KB) in FLO/DOWNLOAD", name, g_dl_done / 1024);
+        g_dl_col = COL_MARK;
+        sfx(SFX_DONE);
+    } else {
+        remove(path);
+        snprintf(g_dl_status, sizeof g_dl_status, "Download failed (%d)", rc);
+        g_dl_col = COL_ERR;
+        sfx(SFX_ERROR);
+    }
+}
+
+static void download_update(const Pad *p)
+{
+    const int rowlen = (int)strlen(DL_KEYS[g_dl_kr]);
+    if (p->pressed & PAD_UP) { g_dl_kr = g_dl_kr > 0 ? g_dl_kr - 1 : 4; if (g_dl_kc >= (int)strlen(DL_KEYS[g_dl_kr])) g_dl_kc = (int)strlen(DL_KEYS[g_dl_kr]) - 1; sfx(SFX_MOVE); }
+    if (p->pressed & PAD_DOWN) { g_dl_kr = g_dl_kr < 4 ? g_dl_kr + 1 : 0; if (g_dl_kc >= (int)strlen(DL_KEYS[g_dl_kr])) g_dl_kc = (int)strlen(DL_KEYS[g_dl_kr]) - 1; sfx(SFX_MOVE); }
+    if (p->pressed & PAD_LEFT) { g_dl_kc = g_dl_kc > 0 ? g_dl_kc - 1 : rowlen - 1; sfx(SFX_MOVE); }
+    if (p->pressed & PAD_RIGHT) { g_dl_kc = g_dl_kc + 1 < rowlen ? g_dl_kc + 1 : 0; sfx(SFX_MOVE); }
+    if (p->pressed & PAD_A && g_dl_len + 1 < (int)sizeof g_dl_url) { g_dl_url[g_dl_len++] = DL_KEYS[g_dl_kr][g_dl_kc]; g_dl_url[g_dl_len] = 0; }
+    if (p->pressed & PAD_B && g_dl_len > 0) { g_dl_url[--g_dl_len] = 0; }
+    if (p->pressed & PAD_Y) { g_dl_len = 0; g_dl_url[0] = 0; }
+    if (p->pressed & PAD_X) dl_start();
+    if (p->pressed & PAD_BACK) { g_mode = MODE_BROWSE; sfx(SFX_BACK); }
+}
+#endif
+
 static void update(const Pad *p0)
 {
+#ifndef UI_CLASSIC
+    if (g_mode == MODE_EDITOR) {
+        editor_update(p0);
+        return;
+    }
+    if (g_mode == MODE_DOWNLOAD) {
+        download_update(p0);
+        return;
+    }
+#endif
     Pad q = *p0;
     const Pad *p = &q;
     if (g_card_frames > 0 && p0->pressed)
@@ -1844,6 +2120,11 @@ static void update(const Pad *p0)
                 sfx(SFX_SELECT);
             } else if (is_wav(e->name) && g_b.path[0]) {
                 start_music_from_folder(&g_b);
+            } else if (is_txt(e->name) && g_b.path[0]) {
+#ifndef UI_CLASSIC
+                char full[FO_PATH];
+                if (fo_join(full, sizeof full, g_b.path, e->name) == FO_OK) open_editor(full);
+#endif
             } else if (is_xex(e->name) && g_b.path[0]) {
                 char full[FO_PATH];
                 if (fo_join(full, sizeof full, g_b.path, e->name) == FO_OK) {
@@ -1926,6 +2207,12 @@ static void update(const Pad *p0)
     case MODE_UPDATE:
         update_dialog_update(p);
         break;
+
+    case MODE_EDITOR:
+        break;                              /* handled at the top of update() */
+
+    case MODE_DOWNLOAD:
+        break;                              /* handled at the top of update() */
 
     case MODE_MUSIC:
         if (p->pressed & PAD_UP && g_mus_count) { g_mus_cursor = g_mus_cursor > 0 ? g_mus_cursor - 1 : g_mus_count - 1; sfx(SFX_MOVE); }
@@ -2325,6 +2612,14 @@ static void draw_frame_modern(void)
 {
     ui_fill(0, 0, 1280, 720, 0, 0xFF000000);   /* clear: nothing from the last frame stays */
     ui_flush();
+    if (g_mode == MODE_EDITOR) {
+        draw_editor();
+        return;
+    }
+    if (g_mode == MODE_DOWNLOAD) {
+        draw_download_screen();
+        return;
+    }
     if (g_mode == MODE_MUSIC) {
         draw_music_modern();
         draw_help_bar_modern(673);

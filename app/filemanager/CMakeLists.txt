@@ -23,6 +23,7 @@ set(CORE_SOURCES
     gif.c
     picture.c
     update_http.c
+    net_http.c
     update.c)
 
 add_executable(FILES_oussi ${CORE_SOURCES})
