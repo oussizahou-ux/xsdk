@@ -19,6 +19,7 @@
 #include "xsdk/log.h"
 #include "xsdk/present.h"
 #include "xsdk/system.h"
+#include "xsdk/thread.h"
 #include "xsdk/text.h"
 
 #include "fileops.h"
@@ -44,7 +45,8 @@ enum {
     PAD_UP = 0x0001, PAD_DOWN = 0x0002, PAD_LEFT = 0x0004, PAD_RIGHT = 0x0008,
     PAD_START = 0x0010, PAD_BACK = 0x0020,
     PAD_LB = 0x0100, PAD_RB = 0x0200,
-    PAD_A = 0x1000, PAD_B = 0x2000, PAD_X = 0x4000, PAD_Y = 0x8000
+    PAD_A = 0x1000, PAD_B = 0x2000, PAD_X = 0x4000, PAD_Y = 0x8000,
+    PAD_LT = 0x0400, PAD_RT = 0x0800
 };
 _Static_assert((int)INPUT_GAMEPAD_A == (int)PAD_A, "button layout differs from XInput");
 _Static_assert((int)INPUT_GAMEPAD_BACK == (int)PAD_BACK, "button layout differs from XInput");
@@ -812,6 +814,10 @@ static Pad read_pad(void)
         b |= PAD_DOWN;
     if (in.gamepad.thumb_lx > 16000)
         b |= PAD_RIGHT;
+    if (in.gamepad.left_trigger > 128)
+        b |= PAD_LT;
+    if (in.gamepad.right_trigger > 128)
+        b |= PAD_RT;
     if (in.gamepad.thumb_lx < -16000)
         b |= PAD_LEFT;
 
@@ -855,8 +861,12 @@ static Mode g_mode = MODE_BROWSE;
 static int g_menu_cursor;
 static bool g_quit;
 static int g_pending_delete;
-enum { INTRO_FRAMES = 210 };                        /* 3.5 s at 60 fps */
+enum { INTRO_FRAMES = 210, INTRO_RING_FRAMES = 180 };  /* the picture: 3.5 s at 60 fps; the glowing ring before it: 3 s */
+#ifndef UI_CLASSIC
+static int g_intro_frames = INTRO_FRAMES + INTRO_RING_FRAMES;   /* the ring first, then the picture */
+#else
 static int g_intro_frames = INTRO_FRAMES;
+#endif
 
 static void clip_set(bool move)
 {
@@ -1715,6 +1725,7 @@ static char g_music_dir[MUSIC_PATH];
 static char g_mus_names[64][64];
 static char g_mus_paths[64][PLAYER_PATH];
 static int g_mus_count, g_mus_cursor;
+static int g_music_return_mode = 0;          /* where the music screen goes back to (0 = browser) */
 
 static void next_or_loop(void)
 {
@@ -1773,6 +1784,7 @@ static void build_playlist(void)
 
 static void open_music(void)
 {
+    g_music_return_mode = 0;
     if (!g_music_dir[0]) {
         set_status(COL_DIM, "%s", "No songs: put the GY7 folder next to FILES oussi.xex");
         return;
@@ -1906,24 +1918,36 @@ static void draw_editor(void)
 
 #ifndef UI_CLASSIC
 /* ------------------------------------------------------------ download screen
- * Type a link (http:// or https://) on the keyboard. The top row has quick pieces: A adds one.
- * A types a character, B deletes, LB copies the link, Y pastes the copy, RB clears, X downloads.
- * Start moves to the history of earlier links on the right (UP/DOWN choose, A loads one, Start goes back).
- * The file goes to hdd:/FLO/DOWNLOAD. Back closes. */
+ * Type a link on the keyboard. A types at the cursor, B deletes before it, LB/RB move the cursor, Y pastes the
+ * shared clipboard, LT copies the link to it (the text editor uses the same clipboard). X adds the link to the
+ * download queue. The queue runs in the background; each finished file gives a sound. RT opens the song list.
+ * Start opens the history on the right: UP/DOWN choose, A loads, X deletes the chosen link, Start/B go back.
+ * Files go to hdd:/FLO/DOWNLOAD. Back closes the screen; the downloads keep running. */
 #define DL_DIR "hdd:/FLO/DOWNLOAD"
 #define DL_HIST "hdd:/FLO/DOWNLOAD/history.txt"
 #define DL_HIST_MAX 20
+#define DL_QMAX 16
 static char g_dl_url[512];
-static int g_dl_len;
-static int g_dl_kr, g_dl_kc;               /* row 0 is the quick pieces, rows 1..5 are the characters */
+static int g_dl_len, g_dl_pos;
+static int g_dl_kr, g_dl_kc;
 static char g_dl_status[200];
 static uint32_t g_dl_col = 0xFFE8EDF5;
-static unsigned long g_dl_done;
-static char g_dl_clip[512];
 static char g_hist[DL_HIST_MAX][512];
 static int g_hist_n, g_hist_loaded, g_hist_focus, g_hist_cur;
 static const char *const DL_KEYS[5] = { "1234567890", "abcdefghij", "klmnopqrst", "uvwxyz_-.@", ":/?=&%+#~" };
 static const char *const DL_SNIPS[5] = { "https://files.catbox.moe", "https://", "http://", ".com", "www." };
+
+/* shared with the worker thread: the UI only writes the tail, the worker only moves the head */
+static char g_q[DL_QMAX][512];
+static volatile int g_q_head, g_q_tail;
+static volatile int g_worker_started;
+static volatile unsigned long g_dl_bytes;
+static volatile int g_dl_active;
+static volatile int g_dl_results;
+static volatile int g_dl_last_ok;
+static char g_dl_cur_name[128];
+static char g_dl_last_msg[200];
+static int g_dl_seen;
 
 static int dl_row_len(int r)
 {
@@ -1952,7 +1976,7 @@ static void dl_history_load(void)
     fclose(f);
 }
 
-/* puts the link at the top of the history (no repeats) and saves it */
+/* the link goes to the top of the history, once */
 static void dl_history_add(const char *url)
 {
     int at = -1;
@@ -1963,6 +1987,14 @@ static void dl_history_add(const char *url)
     }
     for (int i = at; i > 0; i--) memcpy(g_hist[i], g_hist[i - 1], 512);
     snprintf(g_hist[0], 512, "%s", url);
+    dl_history_save();
+}
+
+static void dl_history_delete(int i)
+{
+    if (i < 0 || i >= g_hist_n) return;
+    for (int k = i; k + 1 < g_hist_n; k++) memcpy(g_hist[k], g_hist[k + 1], 512);
+    g_hist_n--;
     dl_history_save();
 }
 
@@ -1993,21 +2025,143 @@ static void dl_name_from(const char *url, char out[128])
     if (k) snprintf(out, 128, "%s", clean);
 }
 
+/* the text cursor: insert and delete at g_dl_pos */
+static void dl_insert(const char *s)
+{
+    for (; *s && g_dl_len + 1 < (int)sizeof g_dl_url; s++) {
+        memmove(g_dl_url + g_dl_pos + 1, g_dl_url + g_dl_pos, (size_t)(g_dl_len - g_dl_pos + 1));
+        g_dl_url[g_dl_pos++] = *s;
+        g_dl_len++;
+    }
+}
+
+static void dl_backspace(void)
+{
+    if (g_dl_pos <= 0) return;
+    memmove(g_dl_url + g_dl_pos - 1, g_dl_url + g_dl_pos, (size_t)(g_dl_len - g_dl_pos + 1));
+    g_dl_pos--;
+    g_dl_len--;
+}
+
+/* the worker: takes the next link from the queue and downloads it, one at a time */
+static int dl_sink_worker(void *ctx, const uint8_t *d, size_t n)
+{
+    FILE *f = ctx;
+    if (fwrite(d, 1, n, f) != n) return 1;
+    g_dl_bytes += (unsigned long)n;
+    return 0;
+}
+
+static void dl_work_one(const char *url)
+{
+    char name[128], path[700];
+    dl_name_from(url, name);
+    snprintf(g_dl_cur_name, sizeof g_dl_cur_name, "%s", name);
+    g_dl_bytes = 0;
+    g_dl_active = 1;
+    fo_mkdirs("hdd:/FLO");
+    fo_mkdirs(DL_DIR);
+    snprintf(path, sizeof path, "%s/%s", DL_DIR, name);
+    FILE *f = fopen(path, "wb");
+    int rc = -2;
+    if (f) {
+        if (strncmp(url, "http://", 7) == 0) {
+            rc = net_http_get(url, dl_sink_worker, f);
+        } else {
+#ifdef UPDATE_TLS
+            rc = update_https_get(url, dl_sink_worker, f);
+#else
+            rc = -9;
+#endif
+        }
+        fclose(f);
+    }
+    if (rc == 200) {
+        snprintf(g_dl_last_msg, sizeof g_dl_last_msg, "Done: %s (%lu KB)", name, g_dl_bytes / 1024);
+        g_dl_last_ok = 1;
+    } else {
+        remove(path);
+        if (rc == -9) snprintf(g_dl_last_msg, sizeof g_dl_last_msg, "%s", "https needs the TLS build");
+        else snprintf(g_dl_last_msg, sizeof g_dl_last_msg, "Failed: %s (%d)", name, rc);
+        g_dl_last_ok = 0;
+    }
+    g_dl_active = 0;
+    g_dl_results++;
+}
+
+static uint32_t dl_worker(void *ctx)
+{
+    (void)ctx;
+    for (;;) {
+        if (g_q_head == g_q_tail) {
+            xsdk_thread_sleep(100);
+            continue;
+        }
+        char url[512];
+        memcpy(url, g_q[g_q_head % DL_QMAX], sizeof url);
+        dl_work_one(url);
+        g_q_head = g_q_head + 1;
+    }
+    return 0;
+}
+
+static void dl_enqueue(void)
+{
+    if (strncmp(g_dl_url, "http://", 7) != 0 && strncmp(g_dl_url, "https://", 8) != 0) {
+        snprintf(g_dl_status, sizeof g_dl_status, "%s", "The link must start with http:// or https://");
+        g_dl_col = COL_ERR;
+        sfx(SFX_ERROR);
+        return;
+    }
+    if (g_q_tail - g_q_head >= DL_QMAX) {
+        snprintf(g_dl_status, sizeof g_dl_status, "%s", "The queue is full, wait for a download to finish");
+        g_dl_col = COL_ERR;
+        sfx(SFX_ERROR);
+        return;
+    }
+    snprintf(g_q[g_q_tail % DL_QMAX], 512, "%s", g_dl_url);
+    g_q_tail = g_q_tail + 1;
+    dl_history_add(g_dl_url);
+    if (!g_worker_started) {
+        HANDLE th = 0;
+        if (NT_SUCCESS(xsdk_thread_create(&th, 512 * 1024, dl_worker, NULL)))
+            g_worker_started = 1;
+    }
+    snprintf(g_dl_status, sizeof g_dl_status, "Added to the queue (%d waiting)", g_q_tail - g_q_head);
+    g_dl_col = COL_MARK;
+    sfx(SFX_MARK);
+}
+
+/* called every frame: the sound and the message when a download finishes, whatever screen is open */
+static void dl_poll(void)
+{
+    if (g_dl_results != g_dl_seen) {
+        g_dl_seen = g_dl_results;
+        sfx(g_dl_last_ok ? SFX_DONE : SFX_ERROR);
+    }
+}
+
 static void draw_download_screen(void)
 {
     ui_fill(0.0f, 0.0f, 1280.0f, 720.0f, 0.0f, 0xFF070B14);
     menu_glass(60.0f, 60.0f, 1160.0f, 600.0f);
     put(100, 90, COL_TITLE, "Download");
-    char shown[110];
-    const int len = (int)strlen(g_dl_url);
-    snprintf(shown, sizeof shown, "%s", len > 100 ? g_dl_url + (len - 100) : g_dl_url);
-    put(100, 150, COL_TEXT, "%s_", shown[0] ? shown : "type a link, or pick one from the history");
+    /* the link, with the cursor at its place */
+    char before[512], after[512];
+    snprintf(before, sizeof before, "%.*s", g_dl_pos, g_dl_url);
+    snprintf(after, sizeof after, "%s", g_dl_url + g_dl_pos);
+    if (g_dl_len == 0) put(100, 150, COL_DIM, "%s", "type a link, or pick one from the history");
+    else put(100, 150, COL_TEXT, "%s|%s", before, after);
     put(100, 190, g_dl_col, "%s", g_dl_status);
+    if (g_dl_active)
+        put(100, 220, COL_TEXT, "Downloading %s: %lu KB  (waiting %d)", g_dl_cur_name, g_dl_bytes / 1024, g_q_tail - g_q_head);
+    else if (g_dl_last_msg[0])
+        put(100, 220, g_dl_last_ok ? COL_MARK : COL_ERR, "%s", g_dl_last_msg);
     /* the quick pieces, one row */
     int x = 100;
     for (int c = 0; c < 5; c++) {
         const int w = (int)strlen(DL_SNIPS[c]) * 9 + 20;
-        if (g_dl_kr == 0 && c == g_dl_kc) {
+        if (g_dl_kr == 0 && c == g_dl_kc && !g_hist_focus) {
             selection_pill((float)x - 8.0f, 252.0f, (float)w, 32.0f, 10.0f);
             ui_flush();
         }
@@ -2019,7 +2173,7 @@ static void draw_download_screen(void)
         const int len2 = (int)strlen(DL_KEYS[r]);
         for (int c = 0; c < len2; c++) {
             const int cx = 100 + c * 44, y = 320 + r * 44;
-            if (g_dl_kr == r + 1 && c == g_dl_kc) {
+            if (g_dl_kr == r + 1 && c == g_dl_kc && !g_hist_focus) {
                 selection_pill((float)cx - 8.0f, (float)y - 6.0f, 36.0f, 32.0f, 10.0f);
                 ui_flush();
             }
@@ -2043,87 +2197,8 @@ static void draw_download_screen(void)
         snprintf(shortened, sizeof shortened, "%s", l > 50 ? g_hist[i] + (l - 50) : g_hist[i]);
         put(724, y, g_hist_focus && i == g_hist_cur ? COL_TITLE : COL_TEXT, "%s", shortened);
     }
-    put(100, 650, COL_DIM, "A type  B delete  LB copy  Y paste  RB clear  X download  Start history  Back close");
+    put(100, 650, COL_DIM, "A type  B delete  LB/RB cursor  Y paste  LT copy  RT songs  X queue  Start history  Back close");
     ui_flush();
-}
-
-/* one frame of the download screen, shown during the download */
-static void dl_progress_frame(void)
-{
-    uint32_t address;
-    if (!NT_SUCCESS(xsdk_present_begin(&address, 5000)))
-        return;
-    xsdk_gpu_set_target(g_scr_w, g_scr_h);
-    ui_begin_frame(g_scr_w, g_scr_h);
-    draw_download_screen();
-    xsdk_gpu_resolve(address, g_scr_w, g_scr_h, COL_BG);
-    xsdk_present_end();
-}
-
-static int dl_sink(void *ctx, const uint8_t *d, size_t n)
-{
-    FILE *f = ctx;
-    if (fwrite(d, 1, n, f) != n) return 1;
-    unsigned long before = g_dl_done;
-    g_dl_done += (unsigned long)n;
-    if (g_dl_done / (256 * 1024) != before / (256 * 1024)) {
-        snprintf(g_dl_status, sizeof g_dl_status, "Downloading... %lu KB", g_dl_done / 1024);
-        dl_progress_frame();
-    }
-    return 0;
-}
-
-static void dl_start(void)
-{
-    const int is_http = strncmp(g_dl_url, "http://", 7) == 0;
-    const int is_https = strncmp(g_dl_url, "https://", 8) == 0;
-    if (!is_http && !is_https) {
-        snprintf(g_dl_status, sizeof g_dl_status, "%s", "The link must start with http:// or https://");
-        g_dl_col = COL_ERR;
-        sfx(SFX_ERROR);
-        return;
-    }
-    dl_history_add(g_dl_url);
-    char name[128], path[700];
-    dl_name_from(g_dl_url, name);
-    fo_mkdirs("hdd:/FLO");
-    fo_mkdirs(DL_DIR);
-    snprintf(path, sizeof path, "%s/%s", DL_DIR, name);
-    FILE *f = fopen(path, "wb");
-    if (!f) {
-        snprintf(g_dl_status, sizeof g_dl_status, "%s", "Cannot write to the download folder");
-        g_dl_col = COL_ERR;
-        sfx(SFX_ERROR);
-        return;
-    }
-    g_dl_done = 0;
-    snprintf(g_dl_status, sizeof g_dl_status, "%s", "Connecting...");
-    g_dl_col = COL_TEXT;
-    dl_progress_frame();
-    int rc;
-    if (is_http) {
-        rc = net_http_get(g_dl_url, dl_sink, f);
-    } else {
-#ifdef UPDATE_TLS
-        rc = update_https_get(g_dl_url, dl_sink, f);
-#else
-        rc = -9;                                     /* this build has no TLS */
-#endif
-    }
-    fclose(f);
-    if (rc == 200) {
-        snprintf(g_dl_status, sizeof g_dl_status, "Done: %s (%lu KB) in FLO/DOWNLOAD", name, g_dl_done / 1024);
-        g_dl_col = COL_MARK;
-        sfx(SFX_DONE);
-    } else {
-        remove(path);
-        if (rc == -9)
-            snprintf(g_dl_status, sizeof g_dl_status, "%s", "https needs the TLS build of the app");
-        else
-            snprintf(g_dl_status, sizeof g_dl_status, "Download failed (%d)", rc);
-        g_dl_col = COL_ERR;
-        sfx(SFX_ERROR);
-    }
 }
 
 static void download_update(const Pad *p)
@@ -2144,10 +2219,27 @@ static void download_update(const Pad *p)
         if (p->pressed & PAD_A && g_hist_n) {
             snprintf(g_dl_url, sizeof g_dl_url, "%s", g_hist[g_hist_cur]);
             g_dl_len = (int)strlen(g_dl_url);
+            g_dl_pos = g_dl_len;
             g_hist_focus = 0;
             snprintf(g_dl_status, sizeof g_dl_status, "%s", "Loaded from the history");
             g_dl_col = COL_TEXT;
             sfx(SFX_SELECT);
+        }
+        if (p->pressed & PAD_X && g_hist_n) {
+            dl_history_delete(g_hist_cur);
+            if (g_hist_cur >= g_hist_n && g_hist_cur > 0) g_hist_cur--;
+            snprintf(g_dl_status, sizeof g_dl_status, "%s", "Deleted from the history");
+            g_dl_col = COL_DIM;
+            sfx(SFX_BACK);
+        }
+        if (p->pressed & PAD_X && g_hist_n) {
+            for (int i = g_hist_cur; i + 1 < g_hist_n; i++) memcpy(g_hist[i], g_hist[i + 1], 512);
+            g_hist_n--;
+            if (g_hist_cur >= g_hist_n && g_hist_cur > 0) g_hist_cur--;
+            dl_history_save();
+            snprintf(g_dl_status, sizeof g_dl_status, "%s", "Deleted from the history");
+            g_dl_col = COL_TEXT;
+            sfx(SFX_DONE);
         }
         if (p->pressed & PAD_BACK) { g_mode = MODE_BROWSE; sfx(SFX_BACK); }
         return;
@@ -2158,33 +2250,43 @@ static void download_update(const Pad *p)
     if (p->pressed & PAD_LEFT) { g_dl_kc = g_dl_kc > 0 ? g_dl_kc - 1 : dl_row_len(g_dl_kr) - 1; sfx(SFX_MOVE); }
     if (p->pressed & PAD_RIGHT) { g_dl_kc = g_dl_kc + 1 < dl_row_len(g_dl_kr) ? g_dl_kc + 1 : 0; sfx(SFX_MOVE); }
     if (p->pressed & PAD_A) {
-        if (g_dl_kr == 0) {
-            const char *piece = DL_SNIPS[g_dl_kc];
-            for (const char *c = piece; *c && g_dl_len + 1 < (int)sizeof g_dl_url; c++) g_dl_url[g_dl_len++] = *c;
-            g_dl_url[g_dl_len] = 0;
-        } else if (g_dl_len + 1 < (int)sizeof g_dl_url) {
-            g_dl_url[g_dl_len++] = DL_KEYS[g_dl_kr - 1][g_dl_kc];
-            g_dl_url[g_dl_len] = 0;
-        }
+        if (g_dl_kr == 0) dl_insert(DL_SNIPS[g_dl_kc]);
+        else { char one[2] = { DL_KEYS[g_dl_kr - 1][g_dl_kc], 0 }; dl_insert(one); }
     }
-    if (p->pressed & PAD_B && g_dl_len > 0) { g_dl_url[--g_dl_len] = 0; }
-    if (p->pressed & PAD_LB) {
-        snprintf(g_dl_clip, sizeof g_dl_clip, "%s", g_dl_url);
-        snprintf(g_dl_status, sizeof g_dl_status, "Copied %d characters", (int)strlen(g_dl_clip));
+    if (p->pressed & PAD_B) dl_backspace();
+    if (p->pressed & PAD_LB && g_dl_pos > 0) { g_dl_pos--; sfx(SFX_MOVE); }
+    if (p->pressed & PAD_RB && g_dl_pos < g_dl_len) { g_dl_pos++; sfx(SFX_MOVE); }
+    if (p->pressed & PAD_LT) {
+        memcpy(g_ed_clip, g_dl_url, (size_t)g_dl_len + 1);
+        g_ed_clip_len = g_dl_len;
+        snprintf(g_dl_status, sizeof g_dl_status, "Copied %d characters", g_dl_len);
         g_dl_col = COL_MARK;
         sfx(SFX_MARK);
     }
     if (p->pressed & PAD_Y) {
-        for (const char *c = g_dl_clip; *c && g_dl_len + 1 < (int)sizeof g_dl_url; c++) g_dl_url[g_dl_len++] = *c;
-        g_dl_url[g_dl_len] = 0;
+        dl_insert(g_ed_clip);
         snprintf(g_dl_status, sizeof g_dl_status, "%s", "Pasted");
         g_dl_col = COL_TEXT;
         sfx(SFX_DONE);
     }
-    if (p->pressed & PAD_RB) { g_dl_len = 0; g_dl_url[0] = 0; }
-    if (p->pressed & PAD_X) dl_start();
+    if (p->pressed & PAD_RT) {
+        /* the song list, and it comes back here */
+        g_music_return_mode = 1;
+        build_playlist();
+        g_mus_cursor = player_index() >= 0 && player_index() < g_mus_count ? player_index() : 0;
+        g_mode = MODE_MUSIC;
+        sfx(SFX_SELECT);
+        return;
+    }
+    if (p->pressed & PAD_X) dl_enqueue();
+    if (p->rt_pressed) {
+        open_music();
+        if (g_mode == MODE_MUSIC) g_music_return_mode = 1;   /* back to this screen from the songs */
+        sfx(SFX_SELECT);
+    }
     if (p->pressed & PAD_BACK) { g_mode = MODE_BROWSE; sfx(SFX_BACK); }
 }
+
 #endif
 
 static void update(const Pad *p0)
@@ -2227,8 +2329,8 @@ static void update(const Pad *p0)
         if (p->lt_pressed) player_prev();
         if (player_track_ended()) next_or_loop();          /* the song is over: the next one, back to the first after the last */
     }
-    if (g_intro_frames > 0) {                      /* the opening screen: any button skips it */
-        if (p->pressed)
+    if (g_intro_frames > 0) {                      /* the opening screen: Start or A skips it */
+        if (p->pressed & (PAD_START | PAD_A))
             g_intro_frames = 0;
         return;
     }
@@ -2377,7 +2479,7 @@ static void update(const Pad *p0)
             set_status(COL_MARK, "Song folders in GT: %d new", made);
             sfx(SFX_DONE);
         }
-        if (p->pressed & (PAD_B | PAD_Y)) { g_mode = MODE_BROWSE; sfx(SFX_BACK); }
+        if (p->pressed & (PAD_B | PAD_Y)) { g_mode = g_music_return_mode ? MODE_DOWNLOAD : MODE_BROWSE; sfx(SFX_BACK); }
         break;
 
     case MODE_BUSY:
@@ -2545,10 +2647,44 @@ static void put_centered(float cx, int y, uint32_t argb, const char *text)
     text_at((int)(cx - (float)w / 2.0f), y, 1, argb, text);
 }
 
+/* the ring's points, worked out in advance: 48 steps of 7.5 degrees (no math library needed) */
+static const float RING_COS[48] = { 1.000000f, 0.991445f, 0.965926f, 0.923880f, 0.866025f, 0.793353f, 0.707107f, 0.608761f, 0.500000f, 0.382683f, 0.258819f, 0.130526f, 0.000000f, -0.130526f, -0.258819f, -0.382683f, -0.500000f, -0.608761f, -0.707107f, -0.793353f, -0.866025f, -0.923880f, -0.965926f, -0.991445f, -1.000000f, -0.991445f, -0.965926f, -0.923880f, -0.866025f, -0.793353f, -0.707107f, -0.608761f, -0.500000f, -0.382683f, -0.258819f, -0.130526f, -0.000000f, 0.130526f, 0.258819f, 0.382683f, 0.500000f, 0.608761f, 0.707107f, 0.793353f, 0.866025f, 0.923880f, 0.965926f, 0.991445f };
+static const float RING_SIN[48] = { 0.000000f, 0.130526f, 0.258819f, 0.382683f, 0.500000f, 0.608761f, 0.707107f, 0.793353f, 0.866025f, 0.923880f, 0.965926f, 0.991445f, 1.000000f, 0.991445f, 0.965926f, 0.923880f, 0.866025f, 0.793353f, 0.707107f, 0.608761f, 0.500000f, 0.382683f, 0.258819f, 0.130526f, 0.000000f, -0.130526f, -0.258819f, -0.382683f, -0.500000f, -0.608761f, -0.707107f, -0.793353f, -0.866025f, -0.923880f, -0.965926f, -0.991445f, -1.000000f, -0.991445f, -0.965926f, -0.923880f, -0.866025f, -0.793353f, -0.707107f, -0.608761f, -0.500000f, -0.382683f, -0.258819f, -0.130526f };
+
+/* the opening ring: a glowing arc that turns, the word Hi in the middle, and a Skip button */
+static void draw_intro_ring(int t)
+{
+    ui_fill(0, 0, 1280, 720, 0, 0xFF0F0A36);
+    const float cx = 640.0f, cy = 300.0f, r = 110.0f;
+    for (int i = 0; i < 48; i++) {
+        const int k = (i + t * 2) % 48;                             /* the arc turns: the points move round */
+        const float fade = (float)i / 48.0f;                       /* the arc is brightest at its head */
+        const uint32_t alpha = (uint32_t)(40.0f + 180.0f * fade) & 0xFF;
+        const uint32_t col = (alpha << 24) | 0x3DA5FF;
+        ui_soft(cx + r * RING_COS[k] - 9.0f, cy + r * RING_SIN[k] - 9.0f, 18.0f, 18.0f, 9.0f, 6.0f, col);
+    }
+    ui_flush();
+    text_at(606, 270, 2, 0xFFC8D0FF, "Hi");
+    /* the Skip button: an arrow circle, then the pill, as glass */
+    ui_fill(880.0f, 600.0f, 64.0f, 64.0f, 32.0f, 0x30FFFFFF);
+    ui_ring(880.0f, 600.0f, 64.0f, 64.0f, 32.0f, 1.5f, 0x90FFFFFF);
+    ui_fill(960.0f, 600.0f, 200.0f, 64.0f, 32.0f, 0x30FFFFFF);
+    ui_ring(960.0f, 600.0f, 200.0f, 64.0f, 32.0f, 1.5f, 0x90FFFFFF);
+    ui_flush();
+    text_at(904, 618, 2, 0xFFE8EEF8, ">");
+    text_at(1028, 618, 2, 0xFFE8EEF8, "Skip");
+    text_at(960, 690, 1, 0xFF8FA0C0, "Start or A skips");
+}
+
 static void draw_intro_modern(void)
 {
+    const int elapsed_all = (INTRO_FRAMES + INTRO_RING_FRAMES) - g_intro_frames;
+    if (elapsed_all < INTRO_RING_FRAMES) {
+        draw_intro_ring(elapsed_all);
+        return;
+    }
     ui_fill(0, 0, 1280, 720, 0, 0xFF000000);
-    const int elapsed = INTRO_FRAMES - g_intro_frames;
+    const int elapsed = elapsed_all - INTRO_RING_FRAMES;
     float a_in = (float)elapsed / 30.0f, a_out = (float)g_intro_frames / 30.0f;
     float alpha = a_in < a_out ? a_in : a_out;
     if (alpha > 1.0f)
@@ -3065,6 +3201,7 @@ int main(void)
             g_card_frames--;
 #ifndef UI_CLASSIC
         ui_background_tick(16);
+        dl_poll();
 #endif
         const Pad pad = read_pad();
         update(&pad);
