@@ -135,15 +135,15 @@ jobs:
           cat > ~/oh264-cmake/CMakeLists.txt <<'CMEOF'
           cmake_minimum_required(VERSION 3.20)
           project(openh264dec C CXX)
-          file(GLOB SRC_COMMON CONFIGURE_DEPENDS ${OH264}/codec/common/*.cpp ${OH264}/codec/common/*.c)
-          file(GLOB SRC_CORE CONFIGURE_DEPENDS ${OH264}/codec/decoder/core/src/*.cpp ${OH264}/codec/decoder/core/src/*.c)
-          file(GLOB SRC_PLUS CONFIGURE_DEPENDS ${OH264}/codec/decoder/plus/src/*.cpp)
-          file(GLOB SRC_API CONFIGURE_DEPENDS ${OH264}/codec/api/wels/*.cpp ${OH264}/codec/api/wels/*.c)
-          add_library(openh264dec STATIC ${SRC_COMMON} ${SRC_CORE} ${SRC_PLUS} ${SRC_API})
+          file(GLOB_RECURSE ALL_SRC CONFIGURE_DEPENDS
+            ${OH264}/codec/common/*.cpp ${OH264}/codec/common/*.c
+            ${OH264}/codec/decoder/*.cpp ${OH264}/codec/decoder/*.c
+            ${OH264}/codec/api/wels/*.cpp ${OH264}/codec/api/wels/*.c)
+          list(FILTER ALL_SRC EXCLUDE REGEX "/(x86|arm|arm64|mips|loongarch|asm|test|tests|console|processing|encoder)/")
+          add_library(openh264dec STATIC ${ALL_SRC})
           target_include_directories(openh264dec PUBLIC
-            ${OH264}/codec/api/wels ${OH264}/codec/common/inc ${OH264}/codec/decoder/core/inc
-            ${OH264}/codec/decoder/plus/inc ${OH264}/codec/console/common/inc ${OH264}/codec/common/x86)
-          target_compile_definitions(openh264dec PRIVATE OH264_DEC_ONLY)
+            ${OH264}/codec/api/wels ${OH264}/codec/common/inc ${OH264}/codec/common/src
+            ${OH264}/codec/decoder/core/inc ${OH264}/codec/decoder/plus/inc ${OH264}/codec/console/common/inc)
           CMEOF
           cmake -S ~/oh264-cmake -B ~/oh264-cmake/build -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/xsdk.cmake" \
