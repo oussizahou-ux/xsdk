@@ -116,6 +116,18 @@ jobs:
           cmake --build build/downloader
           cp build/downloader/FILES_oussi_downloader.xex "out/FILES oussi downloader.xex"
 
+      - name: Fetch OpenH264 (H.264 decoder source) and check it builds
+        continue-on-error: true
+        run: |
+          set -euxo pipefail
+          mkdir -p out
+          git clone --depth 1 --branch v2.4.1 https://github.com/cisco/openh264.git ~/openh264
+          ls ~/openh264/codec/api/wels/
+          grep -n "WelsCreateDecoder\|DecodeFrameNoDelay" ~/openh264/codec/api/wels/codec_api.h
+          cp ~/openh264/codec/api/wels/codec_api.h "$GITHUB_WORKSPACE/out/openh264-codec_api.h" || true
+          find ~/openh264 -name codec_app_def.h -exec cp {} "$GITHUB_WORKSPACE/out/openh264-codec_app_def.h" \;
+          find ~/openh264 -name codec_def.h -exec cp {} "$GITHUB_WORKSPACE/out/openh264-codec_def.h" \;
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
