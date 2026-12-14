@@ -150,10 +150,14 @@ jobs:
             -DXSDK_TOOLCHAIN="$HOME/xsdk-gcc" \
             -DCMAKE_BUILD_TYPE=Release \
             -DOH264="$HOME/openh264" > "$GITHUB_WORKSPACE/out/openh264-configure.log" 2>&1
-          cmake --build ~/oh264-cmake/build > "$GITHUB_WORKSPACE/out/openh264-build.log" 2>&1
-          echo "exit: $?"
+          if cmake --build ~/oh264-cmake/build > "$GITHUB_WORKSPACE/out/openh264-build.log" 2>&1; then
+            echo "OPENH264 BUILD: OK" | tee "$GITHUB_WORKSPACE/out/openh264-result.txt"
+            cp ~/oh264-cmake/build/libopenh264dec.a "$GITHUB_WORKSPACE/out/libopenh264dec.a"
+          else
+            echo "OPENH264 BUILD: FAILED" | tee "$GITHUB_WORKSPACE/out/openh264-result.txt"
+          fi
           grep -n "error" "$GITHUB_WORKSPACE/out/openh264-build.log" | head -40 > "$GITHUB_WORKSPACE/out/openh264-errors.txt" || true
-          ls -l ~/oh264-cmake/build/*.a 2>/dev/null || echo "no library built"
+          cp ~/oh264-cmake/CMakeLists.txt "$GITHUB_WORKSPACE/out/openh264-CMakeLists.txt"
 
       - uses: actions/upload-artifact@v4
         if: always()
