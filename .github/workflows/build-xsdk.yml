@@ -153,6 +153,10 @@ jobs:
             -DOH264="$HOME/openh264" > "$GITHUB_WORKSPACE/out/openh264-configure.log" 2>&1
           find ~/openh264 -name "WelsThreadLib.h" -exec cat {} + > "$GITHUB_WORKSPACE/out/openh264-WelsThreadLib.h.txt" || true
           find ~/openh264 -name "WelsThreadLib.cpp" -exec grep -n "sysctl\|#if\|#elif\|#endif" {} + > "$GITHUB_WORKSPACE/out/openh264-WelsThreadLib-guards.txt" || true
+          printf '#include <pthread.h>\n#include <semaphore.h>\n#include <sys/time.h>\nint main(void){return 0;}\n' > ~/probe.c
+          ~/xsdk-gcc/bin/powerpc-xsdk-elf-gcc -E -v ~/probe.c > "$GITHUB_WORKSPACE/out/openh264-probe-pthread.txt" 2>&1 || true
+          echo "pthread probe exit: $?" >> "$GITHUB_WORKSPACE/out/openh264-probe-pthread.txt"
+          ~/xsdk-gcc/bin/powerpc-xsdk-elf-gcc -c ~/probe.c -o ~/probe.o >> "$GITHUB_WORKSPACE/out/openh264-probe-pthread.txt" 2>&1 && echo "PTHREAD COMPILES" >> "$GITHUB_WORKSPACE/out/openh264-probe-pthread.txt" || echo "PTHREAD FAILS" >> "$GITHUB_WORKSPACE/out/openh264-probe-pthread.txt"
           if cmake --build ~/oh264-cmake/build > "$GITHUB_WORKSPACE/out/openh264-build.log" 2>&1; then
             echo "OPENH264 BUILD: OK" | tee "$GITHUB_WORKSPACE/out/openh264-result.txt"
             cp ~/oh264-cmake/build/libopenh264dec.a "$GITHUB_WORKSPACE/out/libopenh264dec.a"
