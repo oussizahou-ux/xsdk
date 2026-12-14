@@ -122,11 +122,38 @@ jobs:
           set -euxo pipefail
           mkdir -p out
           git clone --depth 1 --branch v2.4.1 https://github.com/cisco/openh264.git ~/openh264
-          ls ~/openh264/codec/api/wels/
-          grep -n "WelsCreateDecoder\|DecodeFrameNoDelay" ~/openh264/codec/api/wels/codec_api.h
-          cp ~/openh264/codec/api/wels/codec_api.h "$GITHUB_WORKSPACE/out/openh264-codec_api.h" || true
+          cp ~/openh264/codec/api/wels/codec_api.h "$GITHUB_WORKSPACE/out/openh264-codec_api.h"
           find ~/openh264 -name codec_app_def.h -exec cp {} "$GITHUB_WORKSPACE/out/openh264-codec_app_def.h" \;
           find ~/openh264 -name codec_def.h -exec cp {} "$GITHUB_WORKSPACE/out/openh264-codec_def.h" \;
+
+      - name: Try building the OpenH264 decoder for Xbox 360
+        continue-on-error: true
+        run: |
+          set -ux
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          mkdir -p ~/oh264-cmake
+          cat > ~/oh264-cmake/CMakeLists.txt <<'CMEOF'
+          cmake_minimum_required(VERSION 3.20)
+          project(openh264dec C CXX)
+          file(GLOB SRC_COMMON CONFIGURE_DEPENDS ${OH264}/codec/common/*.cpp ${OH264}/codec/common/*.c)
+          file(GLOB SRC_CORE CONFIGURE_DEPENDS ${OH264}/codec/decoder/core/src/*.cpp ${OH264}/codec/decoder/core/src/*.c)
+          file(GLOB SRC_PLUS CONFIGURE_DEPENDS ${OH264}/codec/decoder/plus/src/*.cpp)
+          file(GLOB SRC_API CONFIGURE_DEPENDS ${OH264}/codec/api/wels/*.cpp ${OH264}/codec/api/wels/*.c)
+          add_library(openh264dec STATIC ${SRC_COMMON} ${SRC_CORE} ${SRC_PLUS} ${SRC_API})
+          target_include_directories(openh264dec PUBLIC
+            ${OH264}/codec/api/wels ${OH264}/codec/common/inc ${OH264}/codec/decoder/core/inc
+            ${OH264}/codec/decoder/plus/inc ${OH264}/codec/console/common/inc ${OH264}/codec/common/x86)
+          target_compile_definitions(openh264dec PRIVATE OH264_DEC_ONLY)
+          CMEOF
+          cmake -S ~/oh264-cmake -B ~/oh264-cmake/build -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/xsdk.cmake" \
+            -DXSDK_TOOLCHAIN="$HOME/xsdk-gcc" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DOH264="$HOME/openh264" > "$GITHUB_WORKSPACE/out/openh264-configure.log" 2>&1
+          cmake --build ~/oh264-cmake/build > "$GITHUB_WORKSPACE/out/openh264-build.log" 2>&1
+          echo "exit: $?"
+          grep -n "error" "$GITHUB_WORKSPACE/out/openh264-build.log" | head -40 > "$GITHUB_WORKSPACE/out/openh264-errors.txt" || true
+          ls -l ~/oh264-cmake/build/*.a 2>/dev/null || echo "no library built"
 
       - uses: actions/upload-artifact@v4
         if: always()
