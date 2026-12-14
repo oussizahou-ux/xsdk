@@ -140,6 +140,7 @@ jobs:
             ${OH264}/codec/decoder/*.cpp ${OH264}/codec/decoder/*.c
             ${OH264}/codec/api/wels/*.cpp ${OH264}/codec/api/wels/*.c)
           list(FILTER ALL_SRC EXCLUDE REGEX "/(x86|arm|arm64|mips|loongarch|asm|test|tests|console|processing|encoder)/")
+          list(FILTER ALL_SRC EXCLUDE REGEX "WelsThreadLib\\.cpp$")
           add_library(openh264dec STATIC ${ALL_SRC})
           target_include_directories(openh264dec PUBLIC
             ${OH264}/codec/api/wels ${OH264}/codec/common/inc ${OH264}/codec/common/src
@@ -150,6 +151,8 @@ jobs:
             -DXSDK_TOOLCHAIN="$HOME/xsdk-gcc" \
             -DCMAKE_BUILD_TYPE=Release \
             -DOH264="$HOME/openh264" > "$GITHUB_WORKSPACE/out/openh264-configure.log" 2>&1
+          find ~/openh264 -name "WelsThreadLib.h" -exec cat {} + > "$GITHUB_WORKSPACE/out/openh264-WelsThreadLib.h.txt" || true
+          find ~/openh264 -name "WelsThreadLib.cpp" -exec grep -n "sysctl\|#if\|#elif\|#endif" {} + > "$GITHUB_WORKSPACE/out/openh264-WelsThreadLib-guards.txt" || true
           if cmake --build ~/oh264-cmake/build > "$GITHUB_WORKSPACE/out/openh264-build.log" 2>&1; then
             echo "OPENH264 BUILD: OK" | tee "$GITHUB_WORKSPACE/out/openh264-result.txt"
             cp ~/oh264-cmake/build/libopenh264dec.a "$GITHUB_WORKSPACE/out/libopenh264dec.a"
