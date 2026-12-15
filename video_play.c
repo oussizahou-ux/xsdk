@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "h264dec.h"
 #include "hls_playlist.h"
@@ -12,19 +13,6 @@
 #ifdef UPDATE_TLS
 #include "update_tls.h"
 #endif
-
-/* one download: https:// through TLS (in the TLS build), http:// as it is */
-static int fetch(const char *url, NetBodyFn sink, void *ctx)
-{
-    if (strncmp(url, "https://", 8) == 0) {
-#ifdef UPDATE_TLS
-        return update_https_get(url, sink, ctx);
-#else
-        return -8;                               /* this build has no TLS */
-#endif
-    }
-    return net_http_get(url, sink, ctx);
-}
 
 typedef struct { uint8_t *data; size_t len, cap; int failed; } Mem;
 
@@ -42,6 +30,43 @@ static int mem_add(void *ctx, const uint8_t *d, size_t n)
     memcpy(m->data + m->len, d, n);
     m->len += n;
     return 0;
+}
+
+long video_speed_bps = 0;
+static long s_bytes = 0;
+static double s_secs = 0.0;
+
+/* the bytes that pass through, for the speed */
+static int count_sink(void *ctx, const uint8_t *d, size_t n)
+{
+    struct { NetBodyFn fn; void *ctx; } *c = ctx;
+    s_bytes += (long)n;
+    return c->fn(c->ctx, d, n);
+}
+
+static int fetch_raw(const char *url, NetBodyFn sink, void *ctx)
+{
+    if (strncmp(url, "https://", 8) == 0) {
+#ifdef UPDATE_TLS
+        return update_https_get(url, sink, ctx);
+#else
+        return -8;                               /* this build has no TLS */
+#endif
+    }
+    return net_http_get(url, sink, ctx);
+}
+
+/* one download: https:// through TLS in the TLS build, http:// as it is; measures the speed */
+static int fetch(const char *url, NetBodyFn sink, void *ctx)
+{
+    struct { NetBodyFn fn; void *ctx; } c = { sink, ctx };
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_REALTIME, &t0);
+    const int rc = fetch_raw(url, count_sink, &c);
+    clock_gettime(CLOCK_REALTIME, &t1);
+    s_secs += (double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_nsec - t0.tv_nsec) / 1e9;
+    if (s_secs > 0.0) video_speed_bps = (long)(s_bytes / s_secs);
+    return rc;
 }
 
 static void absolute(const char *base, const char *uri, char *out, size_t cap)
@@ -70,6 +95,64 @@ static int load_text(const char *url, char **out)
     return 0;
 }
 
+/* The media list to play: a master list gives its qualities; `variant` picks one (-1 = the first).
+ * Returns 0 and fills media_url and pl; a negative error otherwise. */
+static int open_media(const char *url, int variant, char media_url[512], HlsPlaylist *pl, int *qualities)
+{
+    char cur[512];
+    snprintf(cur, sizeof cur, "%s", url);
+    char *text = NULL;
+    if (load_text(cur, &text) != 0) return -1;
+    if (!hls_parse(text, pl)) { free(text); return -2; }
+    free(text);
+    if (qualities) *qualities = pl->is_master ? pl->variant_count : 0;
+    if (pl->is_master) {
+        if (pl->variant_count == 0) return -2;
+        const int pick = variant >= 0 && variant < pl->variant_count ? variant : 0;
+        char next[512];
+        absolute(cur, pl->variants[pick].uri, next, sizeof next);
+        snprintf(cur, sizeof cur, "%s", next);
+        text = NULL;
+        if (load_text(cur, &text) != 0) return -1;
+        if (!hls_parse(text, pl) || pl->is_master) { free(text); return -2; }
+        free(text);
+    }
+    snprintf(media_url, 512, "%s", cur);
+    return 0;
+}
+
+int video_variant_count(const char *url, int variant_hint)
+{
+    HlsPlaylist pl;
+    char media[512];
+    int q = 0;
+    if (open_media(url, variant_hint, media, &pl, &q) != 0) return -1;
+    return q;
+}
+
+int video_segment_at(const char *url, int variant, double seconds)
+{
+    HlsPlaylist pl;
+    char media[512];
+    if (open_media(url, variant, media, &pl, NULL) != 0) return 0;
+    double t = 0.0;
+    for (int i = 0; i < pl.segment_count; i++) {
+        if (t + pl.segments[i].duration > seconds) return i;
+        t += pl.segments[i].duration;
+    }
+    return pl.segment_count > 0 ? pl.segment_count - 1 : 0;
+}
+
+double video_time_of(const char *url, int variant, int index)
+{
+    HlsPlaylist pl;
+    char media[512];
+    if (open_media(url, variant, media, &pl, NULL) != 0) return 0.0;
+    double t = 0.0;
+    for (int i = 0; i < index && i < pl.segment_count; i++) t += pl.segments[i].duration;
+    return t;
+}
+
 #define PTS_MAX 4096
 typedef struct { Mem data; int64_t pts[PTS_MAX]; int npts; } Video;
 
@@ -93,14 +176,13 @@ static double frame_rate(const Video *v)
         if (d > 0) gaps[g++] = d;
     }
     if (g == 0) return 25.0;
-    for (int i = 1; i < g; i++) {                   /* a small sort: the list is short */
+    for (int i = 1; i < g; i++) {
         const int64_t x = gaps[i];
         int j = i - 1;
         while (j >= 0 && gaps[j] > x) { gaps[j + 1] = gaps[j]; j--; }
         gaps[j + 1] = x;
     }
-    const double gap = (double)gaps[g / 2];
-    return 90000.0 / gap;
+    return 90000.0 / (double)gaps[g / 2];
 }
 
 typedef struct { VideoFrameFn fn; void *ctx; uint16_t *rgb; size_t rgb_cap; int shown; int stopped; double fps; } Play;
@@ -116,36 +198,27 @@ static int on_picture(void *ctx, int w, int h, const uint8_t *y, int ys, const u
         p->rgb_cap = need;
     }
     yuv420_to_rgb565(y, ys, u, v, cs, w, h, p->rgb);
+    const double seconds = p->shown / p->fps;
     p->shown++;
-    if (p->fn(p->ctx, p->rgb, w, h, (p->shown - 1) / p->fps) != 0) { p->stopped = 1; return 1; }
+    if (p->fn(p->ctx, p->rgb, w, h, seconds) != 0) { p->stopped = 1; return 1; }
     return 0;
 }
 
-int video_play(const char *url, int max_segments, VideoFrameFn fn, void *ctx)
+int video_play_range(const char *url, int variant, int start, int max_segments, VideoFrameFn fn, void *ctx)
 {
-    char cur[512];
-    snprintf(cur, sizeof cur, "%s", url);
-    char *text = NULL;
-    if (load_text(cur, &text) != 0) return -1;
-    static HlsPlaylist pl;
-    if (!hls_parse(text, &pl)) { free(text); return -2; }
-    free(text);
-    if (pl.is_master) {
-        if (pl.variant_count == 0) return -2;
-        char next[512];
-        absolute(cur, pl.variants[0].uri, next, sizeof next);
-        snprintf(cur, sizeof cur, "%s", next);
-        text = NULL;
-        if (load_text(cur, &text) != 0) return -1;
-        if (!hls_parse(text, &pl) || pl.is_master) { free(text); return -2; }
-        free(text);
-    }
+    HlsPlaylist pl;
+    char media[512];
+    if (open_media(url, variant, media, &pl, NULL) != 0) return -1;
+    const int total = pl.segment_count;
+    if (start < 0) start = 0;
+    if (start >= total) return -6;
+    int end = total;
+    if (max_segments > 0 && start + max_segments < end) end = start + max_segments;
     static Video video;
     memset(&video, 0, sizeof video);
-    int n = pl.segment_count < max_segments ? pl.segment_count : max_segments;
-    for (int i = 0; i < n; i++) {
+    for (int i = start; i < end; i++) {
         char seg[512];
-        absolute(cur, pl.segments[i].uri, seg, sizeof seg);
+        absolute(media, pl.segments[i].uri, seg, sizeof seg);
         Mem s = { 0, 0, 0, 0 };
         if (fetch(seg, mem_add, &s) != 200 || s.failed) { free(s.data); free(video.data.data); return s.failed ? -4 : -3; }
         ts_demux_timed(s.data, s.len, keep_video, &video);
@@ -163,4 +236,9 @@ int video_play(const char *url, int max_segments, VideoFrameFn fn, void *ctx)
     if (p.stopped) return p.shown;
     if (rc < 0) return -5;
     return p.shown;
+}
+
+int video_play(const char *url, int max_segments, VideoFrameFn fn, void *ctx)
+{
+    return video_play_range(url, -1, 0, max_segments, fn, ctx);
 }
