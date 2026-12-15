@@ -31,6 +31,9 @@
 #include "wallpaper.h"
 #include "update.h"
 #include "net_http.h"
+#ifdef H264_ENABLED
+#include "video_play.h"
+#endif
 #include "update_http.h"
 #ifdef UPDATE_TLS
 #include "update_tls.h"
@@ -2105,8 +2108,68 @@ static uint32_t dl_worker(void *ctx)
     return 0;
 }
 
+/* a link ending in .m3u8 plays on the screen (the rest of the app waits): B stops it */
+static int is_m3u8_link(void)
+{
+    const size_t l = strlen(g_dl_url);
+    return l > 5 && !strcasecmp(g_dl_url + l - 5, ".m3u8");
+}
+
+#ifdef H264_ENABLED
+
+/* shows a decoded picture as the whole background, then the frame */
+static void video_show(void)
+{
+    uint32_t address;
+    if (!NT_SUCCESS(xsdk_present_begin(&address, 5000)))
+        return;
+    xsdk_gpu_set_target(g_scr_w, g_scr_h);
+    ui_begin_frame(g_scr_w, g_scr_h);
+    ui_background();
+    ui_flush();
+    xsdk_gpu_resolve(address, g_scr_w, g_scr_h, COL_BG);
+    xsdk_present_end();
+}
+
+static int video_on_picture(void *ctx, const uint16_t *rgb, int w, int h)
+{
+    (void)ctx;
+    ui_background_set(rgb, (uint32_t)w, (uint32_t)h);
+    video_show();
+    const Pad p = read_pad();
+    if (p.pressed & PAD_B) return 1;
+    xsdk_thread_sleep(40);                       /* about 25 pictures a second */
+    return 0;
+}
+
+static void video_run(const char *url)
+{
+    const int r = video_play(url, 6, video_on_picture, NULL);
+    ui_background_clear();
+    if (r >= 0) {
+        snprintf(g_dl_status, sizeof g_dl_status, "Video finished: %d pictures", r);
+        g_dl_col = COL_MARK;
+        sfx(SFX_DONE);
+    } else {
+        snprintf(g_dl_status, sizeof g_dl_status, "Could not play the video (%d)", r);
+        g_dl_col = COL_ERR;
+        sfx(SFX_ERROR);
+    }
+}
+#endif
+
 static void dl_enqueue(void)
 {
+    if (is_m3u8_link()) {
+#ifdef H264_ENABLED
+        video_run(g_dl_url);
+#else
+        snprintf(g_dl_status, sizeof g_dl_status, "%s", "Video needs the H.264 build of the app");
+        g_dl_col = COL_ERR;
+        sfx(SFX_ERROR);
+#endif
+        return;
+    }
     if (strncmp(g_dl_url, "http://", 7) != 0 && strncmp(g_dl_url, "https://", 8) != 0) {
         snprintf(g_dl_status, sizeof g_dl_status, "%s", "The link must start with http:// or https://");
         g_dl_col = COL_ERR;
