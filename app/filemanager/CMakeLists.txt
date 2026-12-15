@@ -52,4 +52,13 @@ if(UPDATE_TLS)
 		${MBEDTLS_DIR}/lib/libmbedx509.a
 		${MBEDTLS_DIR}/lib/libmbedcrypto.a)
 endif()
+# H.264 decoding (OpenH264, built by the workflow): on only when both paths are given.
+set(OPENH264_LIB "" CACHE FILEPATH "Path to libopenh264dec.a (built for the Xbox 360)")
+set(OPENH264_INC "" CACHE PATH "Folder with codec_api.h, codec_app_def.h and codec_def.h")
+if(OPENH264_LIB AND OPENH264_INC)
+	target_sources(FILES_oussi PRIVATE h264dec.c)
+	target_include_directories(FILES_oussi PRIVATE ${OPENH264_INC} ${CMAKE_CURRENT_SOURCE_DIR})
+	target_compile_definitions(FILES_oussi PRIVATE H264_ENABLED)
+	target_link_libraries(FILES_oussi PRIVATE ${OPENH264_LIB} stdc++)
+endif()
 xsdk_add_xex(FILES_oussi NAME "${XEX_NAME}")

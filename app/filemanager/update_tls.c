@@ -9,6 +9,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 /* the socket error codes of Mbed TLS (its net_sockets.h is not needed here) */
@@ -52,6 +53,10 @@ static int connect_tcp(const char *host)
         return -1;
     const int fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
     if (fd < 0) { freeaddrinfo(res); return -1; }
+    /* a limit on waiting: when the server does not answer, the program reports it instead of freezing */
+    struct timeval limit = { 10, 0 };
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof limit);
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
     if (connect(fd, res->ai_addr, res->ai_addrlen) != 0) { close(fd); freeaddrinfo(res); return -1; }
     freeaddrinfo(res);
     return fd;
