@@ -9,6 +9,22 @@
 #include "net_http.h"
 #include "ts_demux.h"
 #include "yuv2rgb.h"
+#ifdef UPDATE_TLS
+#include "update_tls.h"
+#endif
+
+/* one download: https:// through TLS (in the TLS build), http:// as it is */
+static int fetch(const char *url, NetBodyFn sink, void *ctx)
+{
+    if (strncmp(url, "https://", 8) == 0) {
+#ifdef UPDATE_TLS
+        return update_https_get(url, sink, ctx);
+#else
+        return -8;                               /* this build has no TLS */
+#endif
+    }
+    return net_http_get(url, sink, ctx);
+}
 
 typedef struct { uint8_t *data; size_t len, cap; int failed; } Mem;
 
@@ -46,7 +62,7 @@ static void absolute(const char *base, const char *uri, char *out, size_t cap)
 static int load_text(const char *url, char **out)
 {
     Mem m = { 0, 0, 0, 0 };
-    if (net_http_get(url, mem_add, &m) != 200 || m.failed) { free(m.data); return -1; }
+    if (fetch(url, mem_add, &m) != 200 || m.failed) { free(m.data); return -1; }
     char *t = realloc(m.data, m.len + 1);
     if (!t) { free(m.data); return -4; }
     t[m.len] = 0;
@@ -104,7 +120,7 @@ int video_play(const char *url, int max_segments, VideoFrameFn fn, void *ctx)
         char seg[512];
         absolute(cur, pl.segments[i].uri, seg, sizeof seg);
         Mem s = { 0, 0, 0, 0 };
-        if (net_http_get(seg, mem_add, &s) != 200 || s.failed) { free(s.data); free(video.data); return s.failed ? -4 : -3; }
+        if (fetch(seg, mem_add, &s) != 200 || s.failed) { free(s.data); free(video.data); return s.failed ? -4 : -3; }
         ts_demux(s.data, s.len, keep_video, &video);
         free(s.data);
         if (video.failed) { free(video.data); return -4; }
