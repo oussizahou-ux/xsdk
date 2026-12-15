@@ -134,16 +134,31 @@ jobs:
           mkdir -p ~/oh264-cmake
           mkdir -p ~/oh264-cmake/shim
           cat > ~/oh264-cmake/shim/semaphore.h <<'SHIMEOF'
-          /* minimal semaphore.h for toolchains that do not ship one: the decoder only needs the sem_t type here */
+          /* semaphore.h for toolchains that do not ship one: the type and the functions the OpenH264 decoder uses,
+           * implemented in WelsThreadLib.cpp on top of pthread. */
           #ifndef XSDK_SHIM_SEMAPHORE_H
           #define XSDK_SHIM_SEMAPHORE_H
           #include <pthread.h>
+          #include <time.h>
+          #ifdef __cplusplus
+          extern "C" {
+          #endif
           typedef struct {
               pthread_mutex_t m;
               pthread_cond_t c;
-              int value;
+              unsigned int value;
           } sem_t;
+          int sem_init(sem_t *sem, int pshared, unsigned int value);
+          int sem_destroy(sem_t *sem);
+          int sem_wait(sem_t *sem);
+          int sem_trywait(sem_t *sem);
+          int sem_timedwait(sem_t *sem, const struct timespec *abs_timeout);
+          int sem_post(sem_t *sem);
+          #ifdef __cplusplus
+          }
           #endif
+          #endif
+          SHIMEOF
           SHIMEOF
           cat > ~/oh264-cmake/WelsThreadLib.cpp <<'THREOF'
           /* WelsThreadLib for the Xbox 360 build: the thread, mutex and event functions the OpenH264 decoder declares,
@@ -246,8 +261,8 @@ jobs:
               (void)master_event;
               for (;;) {
                   for (uint32_t i = 0; i < nCount; i++) {
-            if (WelsEventWaitWithTimeOut(&event_list[i], 1, pMutex) == WELS_THREAD_ERROR_WAIT_OBJECT_0)
-                return (WELS_THREAD_ERROR_CODE)i;
+                      if (WelsEventWaitWithTimeOut(&event_list[i], 1, pMutex) == WELS_THREAD_ERROR_WAIT_OBJECT_0)
+                          return (WELS_THREAD_ERROR_CODE)i;
                   }
               }
           }
@@ -291,6 +306,63 @@ jobs:
           }
 
           }
+
+          /* semaphores, used by the decoder's threads (pthread based) */
+          extern "C" {
+          int sem_init(sem_t *sem, int pshared, unsigned int value)
+          {
+              (void)pshared;
+              pthread_mutex_init(&sem->m, NULL);
+              pthread_cond_init(&sem->c, NULL);
+              sem->value = value;
+              return 0;
+          }
+
+          int sem_destroy(sem_t *sem)
+          {
+              pthread_cond_destroy(&sem->c);
+              pthread_mutex_destroy(&sem->m);
+              return 0;
+          }
+
+          int sem_wait(sem_t *sem)
+          {
+              pthread_mutex_lock(&sem->m);
+              while (sem->value == 0) pthread_cond_wait(&sem->c, &sem->m);
+              sem->value--;
+              pthread_mutex_unlock(&sem->m);
+              return 0;
+          }
+
+          int sem_trywait(sem_t *sem)
+          {
+              int rc = -1;
+              pthread_mutex_lock(&sem->m);
+              if (sem->value > 0) { sem->value--; rc = 0; }
+              pthread_mutex_unlock(&sem->m);
+              return rc;
+          }
+
+          int sem_timedwait(sem_t *sem, const struct timespec *abs_timeout)
+          {
+              int rc = 0;
+              pthread_mutex_lock(&sem->m);
+              while (sem->value == 0 && rc == 0) rc = pthread_cond_timedwait(&sem->c, &sem->m, abs_timeout);
+              if (sem->value > 0) { sem->value--; rc = 0; }
+              pthread_mutex_unlock(&sem->m);
+              return rc == 0 ? 0 : -1;
+          }
+
+          int sem_post(sem_t *sem)
+          {
+              pthread_mutex_lock(&sem->m);
+              sem->value++;
+              pthread_cond_signal(&sem->c);
+              pthread_mutex_unlock(&sem->m);
+              return 0;
+          }
+          }
+          THREOF
           THREOF
           cat > ~/oh264-cmake/CMakeLists.txt <<'CMEOF'
           cmake_minimum_required(VERSION 3.20)
