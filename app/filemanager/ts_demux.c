@@ -1,4 +1,5 @@
 #include "ts_demux.h"
+#include <stdint.h>
 
 #define TS_PACKET 188
 #define MAX_PIDS 32
@@ -57,7 +58,30 @@ static void read_pmt(TsState *s, const uint8_t *sec, size_t n)
     }
 }
 
+/* the PTS of a PES packet that starts at p (its header is at p+6), or -1 when it has none */
+static int64_t pes_pts(const uint8_t *p, size_t n)
+{
+    if (n < 14) return -1;
+    if (!(p[7] & 0x80)) return -1;                  /* no PTS flag */
+    return (((int64_t)(p[9] >> 1) & 0x07) << 30) | ((int64_t)p[10] << 22) | (((int64_t)p[11] >> 1) << 15)
+         | ((int64_t)p[12] << 7) | ((int64_t)p[13] >> 1);
+}
+
+struct OldSink { TsSinkFn fn; void *ctx; };
+static int old_adapter(void *ctx, TsKind kind, const uint8_t *data, size_t len, int64_t pts)
+{
+    (void)pts;
+    struct OldSink *o = ctx;
+    return o->fn(o->ctx, kind, data, len);
+}
+
 size_t ts_demux(const uint8_t *data, size_t len, TsSinkFn sink, void *ctx)
+{
+    struct OldSink o = { sink, ctx };
+    return ts_demux_timed(data, len, old_adapter, &o);
+}
+
+size_t ts_demux_timed(const uint8_t *data, size_t len, TsTimedSinkFn sink, void *ctx)
 {
     static TsState s;
     for (int i = 0; i < 8192; i++) s.pid_kind[i] = -1;
@@ -92,14 +116,16 @@ size_t ts_demux(const uint8_t *data, size_t len, TsSinkFn sink, void *ctx)
         const uint8_t *pay;
         size_t pl = payload_of(p, &pay);
         if (pl == 0) continue;
-        if (p[1] & 0x40) {                          /* a new PES packet: skip its header */
+        int64_t pts = -1;
+        if (p[1] & 0x40) {                          /* a new PES packet: read its timestamp, skip its header */
             if (pl < 9 || pay[0] != 0 || pay[1] != 0 || pay[2] != 1) continue;
+            pts = pes_pts(pay, pl);
             const size_t hdr = 9 + pay[8];
             if (hdr >= pl) continue;
             pay += hdr;
             pl -= hdr;
         }
-        if (sink(ctx, (TsKind)s.pid_kind[pid], pay, pl) != 0) break;
+        if (sink(ctx, (TsKind)s.pid_kind[pid], pay, pl, pts) != 0) break;
     }
     return packets;
 }

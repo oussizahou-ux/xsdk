@@ -9,6 +9,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -1267,7 +1268,7 @@ static const char *settings_label(int item, char *buf, size_t cap)
     }
     case SET_FOLDER: snprintf(buf, cap, "Folder style: %s", g_folder_style == 2 ? "Mine" : g_folder_style ? "FLO" : "Default"); break;
     case SET_VIEW: snprintf(buf, cap, "View: %s", g_view_grid ? "Tiles" : "List"); break;
-    case SET_DOWNLOAD: snprintf(buf, cap, "%s", "Download"); break;
+    case SET_DOWNLOAD: snprintf(buf, cap, "%s", "NetBoux"); break;
     case SET_MENU_THEME: {
         static const char *const mt[5] = { "Blue", "Dark", "Purple", "Green", "Warm" };
         snprintf(buf, cap, "Menu colour: %s", mt[g_menu_theme]);
@@ -2117,7 +2118,54 @@ static int is_m3u8_link(void)
 
 #ifdef H264_ENABLED
 
-/* shows a decoded picture as the whole background, then the frame */
+/* ------------------------------------------------------------ video player screen
+ * The picture is the whole background. A bar at the bottom shows the time, the quality and the speed for a few
+ * seconds after a button is pressed. LB and RB move back and forward 10 seconds, Y changes the quality, B stops.
+ * A button restarts the playback from the new place (the stream is fetched again from that segment). */
+enum { VA_NONE = 0, VA_BACK, VA_FWD, VA_QUALITY, VA_STOP };
+static int g_vid_action;
+static int g_vid_variant = -1;             /* -1 = automatic (the first quality) */
+static int g_vid_qualities;
+static int g_vid_start_seg;
+static double g_vid_base_secs;             /* where this run starts, in the whole video */
+static double g_vid_now_secs;              /* the last picture, in the whole video */
+static double g_vid_total_secs;
+static double g_vid_overlay_until;         /* wall-clock seconds until the bar is shown */
+static struct timespec g_vid_base;         /* wall clock at the first picture of this run */
+static int g_vid_started;
+
+static double vid_wall(void)
+{
+    struct timespec n;
+    clock_gettime(CLOCK_REALTIME, &n);
+    return (double)n.tv_sec + (double)n.tv_nsec / 1e9;
+}
+
+static void vid_time_text(double secs, char out[16])
+{
+    const int t = secs < 0 ? 0 : (int)secs;
+    snprintf(out, 16, "%02d:%02d", t / 60, t % 60);
+}
+
+/* the bar at the bottom: time, quality, speed, and the buttons */
+static void video_bar(void)
+{
+    if (vid_wall() >= g_vid_overlay_until) return;
+    char now[16], total[16];
+    vid_time_text(g_vid_now_secs, now);
+    vid_time_text(g_vid_total_secs, total);
+    ui_fill(0.0f, 600.0f, 1280.0f, 120.0f, 0.0f, 0xB0060B14);
+    ui_flush();
+    put(40, 612, COL_TEXT, "%s / %s", now, total);
+    if (g_vid_variant < 0)
+        put(300, 612, COL_MARK, "Quality: auto   Speed: %ld KB/s", video_speed_bps / 1024);
+    else
+        put(300, 612, COL_MARK, "Quality: %d of %d   Speed: %ld KB/s", g_vid_variant + 1, g_vid_qualities, video_speed_bps / 1024);
+    put(40, 652, COL_DIM, "LB -10s    RB +10s    Y quality    B stop");
+    ui_flush();
+}
+
+/* shows a decoded picture as the whole background, then the bar */
 static void video_show(void)
 {
     uint32_t address;
@@ -2127,31 +2175,77 @@ static void video_show(void)
     ui_begin_frame(g_scr_w, g_scr_h);
     ui_background();
     ui_flush();
+    video_bar();
     xsdk_gpu_resolve(address, g_scr_w, g_scr_h, COL_BG);
     xsdk_present_end();
 }
 
-static int video_on_picture(void *ctx, const uint16_t *rgb, int w, int h)
+/* each picture shows at its own time (from the stream's timestamps): early pictures wait, late ones are skipped */
+static int video_on_picture(void *ctx, const uint16_t *rgb, int w, int h, double seconds)
 {
     (void)ctx;
-    ui_background_set(rgb, (uint32_t)w, (uint32_t)h);
-    video_show();
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    if (!g_vid_started) { g_vid_base = now; g_vid_started = 1; }
+    const double at = (double)(now.tv_sec - g_vid_base.tv_sec) + (double)(now.tv_nsec - g_vid_base.tv_nsec) / 1e9;
+    g_vid_now_secs = g_vid_base_secs + seconds;
+    if (at < seconds) {
+        xsdk_thread_sleep((uint32_t)((seconds - at) * 1000.0));
+        ui_background_set(rgb, (uint32_t)w, (uint32_t)h);
+        video_show();
+    } else if (at - seconds < 0.25) {            /* not more than a quarter second late: show it */
+        ui_background_set(rgb, (uint32_t)w, (uint32_t)h);
+        video_show();
+    }                                            /* later than that: skip the drawing, keep up with the time */
     const Pad p = read_pad();
-    if (p.pressed & PAD_B) return 1;
-    xsdk_thread_sleep(40);                       /* about 25 pictures a second */
+    if (p.pressed & (PAD_B | PAD_LB | PAD_RB | PAD_Y)) g_vid_overlay_until = vid_wall() + 4.0;
+    if (p.pressed & PAD_B) { g_vid_action = VA_STOP; return 1; }
+    if (p.pressed & PAD_LB) { g_vid_action = VA_BACK; return 1; }
+    if (p.pressed & PAD_RB) { g_vid_action = VA_FWD; return 1; }
+    if (p.pressed & PAD_Y) { g_vid_action = VA_QUALITY; return 1; }
     return 0;
 }
 
 static void video_run(const char *url)
 {
-    const int r = video_play(url, 6, video_on_picture, NULL);
+    g_vid_qualities = video_variant_count(url, -1);
+    if (g_vid_qualities < 0) {
+        snprintf(g_dl_status, sizeof g_dl_status, "%s", "Could not read the video list");
+        g_dl_col = COL_ERR;
+        sfx(SFX_ERROR);
+        return;
+    }
+    g_vid_variant = -1;
+    g_vid_start_seg = 0;
+    g_vid_total_secs = video_time_of(url, g_vid_variant, 1000000);
+    g_vid_overlay_until = vid_wall() + 4.0;
+    int rc = 0;
+    for (;;) {
+        g_vid_action = VA_NONE;
+        g_vid_started = 0;
+        g_vid_base_secs = video_time_of(url, g_vid_variant, g_vid_start_seg);
+        rc = video_play_range(url, g_vid_variant, g_vid_start_seg, 0, video_on_picture, NULL);
+        if (g_vid_action == VA_BACK || g_vid_action == VA_FWD) {
+            double t = g_vid_now_secs + (g_vid_action == VA_BACK ? -10.0 : 10.0);
+            if (t < 0.0) t = 0.0;
+            if (t >= g_vid_total_secs) t = g_vid_total_secs - 0.5;
+            g_vid_start_seg = video_segment_at(url, g_vid_variant, t);
+            continue;
+        }
+        if (g_vid_action == VA_QUALITY) {
+            g_vid_variant = g_vid_variant + 1 < g_vid_qualities ? g_vid_variant + 1 : -1;
+            g_vid_start_seg = video_segment_at(url, g_vid_variant, g_vid_now_secs);
+            continue;
+        }
+        break;
+    }
     ui_background_clear();
-    if (r >= 0) {
-        snprintf(g_dl_status, sizeof g_dl_status, "Video finished: %d pictures", r);
+    if (g_vid_action == VA_STOP || rc >= 0) {
+        snprintf(g_dl_status, sizeof g_dl_status, "%s", "Video stopped");
         g_dl_col = COL_MARK;
         sfx(SFX_DONE);
     } else {
-        snprintf(g_dl_status, sizeof g_dl_status, "Could not play the video (%d)", r);
+        snprintf(g_dl_status, sizeof g_dl_status, "Could not play the video (%d)", rc);
         g_dl_col = COL_ERR;
         sfx(SFX_ERROR);
     }
@@ -2208,7 +2302,7 @@ static void draw_download_screen(void)
 {
     ui_fill(0.0f, 0.0f, 1280.0f, 720.0f, 0.0f, 0xFF070B14);
     menu_glass(60.0f, 60.0f, 1160.0f, 600.0f);
-    put(100, 90, COL_TITLE, "Download");
+    put(100, 90, COL_TITLE, "NetBoux");
     /* the link, with the cursor at its place */
     char before[512], after[512];
     snprintf(before, sizeof before, "%.*s", g_dl_pos, g_dl_url);

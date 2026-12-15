@@ -4,9 +4,21 @@
 #define VIDEO_PLAY_H
 #include <stdint.h>
 
-typedef int (*VideoFrameFn)(void *ctx, const uint16_t *rgb565, int width, int height);
+/* seconds: the time of this picture from the start of the video, from the stream's own timestamps */
+typedef int (*VideoFrameFn)(void *ctx, const uint16_t *rgb565, int width, int height, double seconds);
 
 /* Returns the number of pictures shown, or a negative error: -1 the playlist, -2 not HLS, -3 a segment,
  * -4 out of memory, -5 the decoder. A non-zero return from fn stops playback early (not an error). */
 int video_play(const char *url, int max_segments, VideoFrameFn fn, void *ctx);
+/* Plays from a chosen segment, in a chosen quality (variant -1 = the first one). Same results as video_play. */
+int video_play_range(const char *url, int variant, int start_segment, int max_segments, VideoFrameFn fn, void *ctx);
+/* Number of qualities in a master list (0 for a plain list, -1 if the playlist cannot be read). */
+int video_variant_count(const char *url, int variant_hint);
+/* The segment that holds `seconds` in the chosen quality (0 when unknown). */
+int video_segment_at(const char *url, int variant, double seconds);
+/* Seconds from the start of the list to the start of segment `index`. */
+double video_time_of(const char *url, int variant, int index);
+/* The speed of the last downloads, in bytes per second. */
+extern long video_speed_bps;
+
 #endif
