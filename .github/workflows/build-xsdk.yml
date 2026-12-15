@@ -62,60 +62,6 @@ jobs:
           cmake --build ~/mbedtls-xenon/build
           cmake --install ~/mbedtls-xenon/build
 
-      - name: Build FILES oussi classic
-        run: |
-          set -euxo pipefail
-          test -f app/filemanager/main.c
-          mkdir -p out
-          cmake -S app/filemanager -B build/classic -G Ninja \
-            -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/xsdk.cmake" \
-            -DXSDK_TOOLCHAIN="$HOME/xsdk-gcc" \
-            -DCMAKE_BUILD_TYPE=RelWithDebInfo -DUI_CLASSIC=ON
-          cmake --build build/classic 2>&1 | tee out/classic-build.log
-          cp build/classic/FILES_oussi.xex "out/FILES oussi classic.xex"
-
-      - name: Build FILES oussi glass
-        continue-on-error: true
-        run: |
-          set -euxo pipefail
-          mkdir -p out
-          TLS=()
-          if [ -f "$HOME/mbedtls-xenon-install/lib/libmbedtls.a" ]; then
-            TLS=(-DUPDATE_TLS=ON "-DMBEDTLS_DIR=$HOME/mbedtls-xenon-install")
-          fi
-          cmake -S app/filemanager -B build/glass -G Ninja \
-            -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/xsdk.cmake" \
-            -DXSDK_TOOLCHAIN="$HOME/xsdk-gcc" \
-            -DCMAKE_BUILD_TYPE=RelWithDebInfo "${TLS[@]}"
-          cmake --build build/glass 2>&1 | tee out/glass-build.log
-          cp build/glass/FILES_oussi.xex "out/FILES oussi.xex"
-
-      - name: Build FILES oussi updater
-        if: steps.mbed.outcome == 'success'
-        run: |
-          set -euxo pipefail
-          mkdir -p out
-          cmake -S app/updater -B build/updater -G Ninja \
-            -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/xsdk.cmake" \
-            -DXSDK_TOOLCHAIN="$HOME/xsdk-gcc" \
-            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DMBEDTLS_DIR="$HOME/mbedtls-xenon-install"
-          cmake --build build/updater
-          cp build/updater/FILES_oussi_updater.xex "out/FILES oussi updater.xex"
-
-      - name: Build FILES oussi downloader
-        if: steps.mbed.outcome == 'success'
-        run: |
-          set -euxo pipefail
-          mkdir -p out
-          cmake -S app/downloader -B build/downloader -G Ninja \
-            -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/xsdk.cmake" \
-            -DXSDK_TOOLCHAIN="$HOME/xsdk-gcc" \
-            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DMBEDTLS_DIR="$HOME/mbedtls-xenon-install"
-          cmake --build build/downloader
-          cp build/downloader/FILES_oussi_downloader.xex "out/FILES oussi downloader.xex"
-
       - name: Fetch OpenH264 (H.264 decoder source) and check it builds
         continue-on-error: true
         run: |
@@ -169,6 +115,64 @@ jobs:
           fi
           grep -n "error" "$GITHUB_WORKSPACE/out/openh264-build.log" | head -40 > "$GITHUB_WORKSPACE/out/openh264-errors.txt" || true
           cp ~/oh264-cmake/CMakeLists.txt "$GITHUB_WORKSPACE/out/openh264-CMakeLists.txt"
+
+      - name: Build FILES oussi classic
+        run: |
+          set -euxo pipefail
+          test -f app/filemanager/main.c
+          mkdir -p out
+          cmake -S app/filemanager -B build/classic -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/xsdk.cmake" \
+            -DXSDK_TOOLCHAIN="$HOME/xsdk-gcc" \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo -DUI_CLASSIC=ON
+          cmake --build build/classic 2>&1 | tee out/classic-build.log
+          cp build/classic/FILES_oussi.xex "out/FILES oussi classic.xex"
+
+      - name: Build FILES oussi glass
+        continue-on-error: true
+        run: |
+          set -euxo pipefail
+          mkdir -p out
+          TLS=()
+          if [ -f "$HOME/mbedtls-xenon-install/lib/libmbedtls.a" ]; then
+            TLS=(-DUPDATE_TLS=ON "-DMBEDTLS_DIR=$HOME/mbedtls-xenon-install")
+          fi
+          H264=()
+          if [ -f "$HOME/oh264-cmake/build/libopenh264dec.a" ]; then
+            H264=(-DOPENH264_LIB="$HOME/oh264-cmake/build/libopenh264dec.a" -DOPENH264_INC="$HOME/openh264/codec/api/wels")
+          fi
+          cmake -S app/filemanager -B build/glass -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/xsdk.cmake" \
+            -DXSDK_TOOLCHAIN="$HOME/xsdk-gcc" \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo "${TLS[@]}" "${H264[@]}"
+          cmake --build build/glass 2>&1 | tee out/glass-build.log
+          cp build/glass/FILES_oussi.xex "out/FILES oussi.xex"
+
+      - name: Build FILES oussi updater
+        if: steps.mbed.outcome == 'success'
+        run: |
+          set -euxo pipefail
+          mkdir -p out
+          cmake -S app/updater -B build/updater -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/xsdk.cmake" \
+            -DXSDK_TOOLCHAIN="$HOME/xsdk-gcc" \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DMBEDTLS_DIR="$HOME/mbedtls-xenon-install"
+          cmake --build build/updater
+          cp build/updater/FILES_oussi_updater.xex "out/FILES oussi updater.xex"
+
+      - name: Build FILES oussi downloader
+        if: steps.mbed.outcome == 'success'
+        run: |
+          set -euxo pipefail
+          mkdir -p out
+          cmake -S app/downloader -B build/downloader -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/xsdk.cmake" \
+            -DXSDK_TOOLCHAIN="$HOME/xsdk-gcc" \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DMBEDTLS_DIR="$HOME/mbedtls-xenon-install"
+          cmake --build build/downloader
+          cp build/downloader/FILES_oussi_downloader.xex "out/FILES oussi downloader.xex"
 
       - uses: actions/upload-artifact@v4
         if: always()
