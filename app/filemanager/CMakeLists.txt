@@ -17,6 +17,7 @@ set(CORE_SOURCES
     sevenzip.c
     crypto.c
     player.c
+    stream_audio.c
     music.c
     wallpaper.c
     png.c

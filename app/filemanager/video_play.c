@@ -15,7 +15,12 @@
 #endif
 #ifdef FFMPEG_ENABLED
 #include "lavc_dec.h"
+#include "stream_audio.h"
 #endif
+#include <time.h>
+
+static int g_live = 0;
+int video_is_live(void) { return g_live; }
 
 typedef struct { uint8_t *data; size_t len, cap; int failed; } Mem;
 
@@ -227,10 +232,14 @@ static int lav_picture(void *c, int w, int h, const uint8_t *y, int ys, const ui
     return 0;
 }
 
+static void sound_out(void *ctx, const int16_t *s, int n) { (void)ctx; stream_audio_push(s, (uint32_t)n); }
+
 static int play_ffmpeg(const char *media, const HlsPlaylist *pl, int start, int end, VideoFrameFn fn, void *ctx)
 {
     LavDec *dec = lavc_dec_open();
     if (!dec) return -5;
+    lavc_dec_set_audio(dec, sound_out, NULL);
+    stream_audio_reset();
     LavPlay p = { fn, ctx, NULL, 0, 0, 0 };
     int err = 0;
     for (int i = start; i < end && !p.stopped; i++) {
@@ -249,11 +258,72 @@ static int play_ffmpeg(const char *media, const HlsPlaylist *pl, int start, int 
 }
 #endif
 
+#ifdef FFMPEG_ENABLED
+/* a live stream: the list is read again every second; new segments are decoded as they come; it ends when the
+ * list gets its end tag, when the caller stops, or after a minute without any new segment */
+static int play_live_ffmpeg(const char *url, int variant, VideoFrameFn fn, void *ctx)
+{
+    LavDec *dec = lavc_dec_open();
+    if (!dec) return -5;
+    lavc_dec_set_audio(dec, sound_out, NULL);
+    stream_audio_reset();
+    LavPlay p = { fn, ctx, NULL, 0, 0, 0 };
+    char last[512];
+    last[0] = 0;
+    int idle = 0, err = 0;
+    g_live = 1;
+    for (;;) {
+        HlsPlaylist pl;
+        char media[512];
+        if (open_media(url, variant, media, &pl, NULL) != 0) {
+            idle++;
+        } else {
+            int from = -1;
+            if (last[0]) {
+                for (int i = 0; i < pl.segment_count; i++) {
+                    char seg[512];
+                    absolute(media, pl.segments[i].uri, seg, sizeof seg);
+                    if (strcmp(seg, last) == 0) { from = i + 1; break; }
+                }
+            }
+            if (from < 0) from = pl.segment_count > 3 ? pl.segment_count - 3 : 0;   /* a new viewer starts near the live edge */
+            int progressed = 0;
+            for (int i = from; i < pl.segment_count && !p.stopped; i++) {
+                char seg[512];
+                absolute(media, pl.segments[i].uri, seg, sizeof seg);
+                Mem s = { 0, 0, 0, 0 };
+                if (fetch(seg, mem_add, &s) != 200 || s.failed) { free(s.data); err = s.failed ? -4 : -3; break; }
+                const int r = lavc_dec_segment(dec, s.data, s.len, lav_picture, &p);
+                free(s.data);
+                if (r < 0 && !p.stopped) { err = -5; break; }
+                snprintf(last, sizeof last, "%s", seg);
+                progressed = 1;
+            }
+            if (err < 0 || p.stopped) break;
+            if (pl.ended) break;                  /* the broadcast is over */
+            idle = progressed ? 0 : idle + 1;
+        }
+        if (idle > 60) { err = -3; break; }       /* a minute without any new segment */
+        if (p.stopped) break;
+        struct timespec t = { 1, 0 };
+        nanosleep(&t, NULL);
+    }
+    g_live = 0;
+    lavc_dec_close(dec);
+    free(p.rgb);
+    if (err < 0 && !p.stopped) return err;
+    return p.shown;
+}
+#endif
+
 int video_play_range(const char *url, int variant, int start, int max_segments, VideoFrameFn fn, void *ctx)
 {
     HlsPlaylist pl;
     char media[512];
     if (open_media(url, variant, media, &pl, NULL) != 0) return -1;
+#ifdef FFMPEG_ENABLED
+    if (!pl.ended) return play_live_ffmpeg(url, variant, fn, ctx);
+#endif
     const int total = pl.segment_count;
     if (start < 0) start = 0;
     if (start >= total) return -6;

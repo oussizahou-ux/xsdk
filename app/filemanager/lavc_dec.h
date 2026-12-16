@@ -17,4 +17,9 @@ void lavc_dec_close(LavDec *d);
  * -5 out of memory. A non-zero return from fn stops the segment (not an error). */
 int lavc_dec_segment(LavDec *d, const uint8_t *data, size_t len, LavFrameFn fn, void *ctx);
 
+/* Sound: the 48 kHz stereo 16-bit samples of the segment's audio, as they are decoded (n stereo frames). */
+typedef void (*LavAudioFn)(void *ctx, const int16_t *interleaved, int frames);
+/* Sets where the sound goes (NULL = none). Keep it set for the whole stream. */
+void lavc_dec_set_audio(LavDec *d, LavAudioFn fn, void *ctx);
+
 #endif

@@ -21,4 +21,7 @@ double video_time_of(const char *url, int variant, int index);
 /* The speed of the last downloads, in bytes per second. */
 extern long video_speed_bps;
 
+/* 1 while a live stream plays (its list has no end tag) */
+int video_is_live(void);
+
 #endif
