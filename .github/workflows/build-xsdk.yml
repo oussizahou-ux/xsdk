@@ -116,6 +116,26 @@ jobs:
           grep -n "error" "$GITHUB_WORKSPACE/out/openh264-build.log" | head -40 > "$GITHUB_WORKSPACE/out/openh264-errors.txt" || true
           cp ~/oh264-cmake/CMakeLists.txt "$GITHUB_WORKSPACE/out/openh264-CMakeLists.txt"
 
+      - name: Build FFmpeg for the Xbox 360 (H.264 High, AAC, MPEG-TS)
+        continue-on-error: true
+        run: |
+          set -ux
+          mkdir -p out
+          export XSDK_DIR="$GITHUB_WORKSPACE"
+          export XSDK_TOOLCHAIN="$HOME/xsdk-gcc"
+          ls "$XSDK_DIR" "$XSDK_DIR/src" "$XSDK_DIR/include" "$XSDK_DIR/build" > out/ffmpeg-layout.txt 2>&1 || true
+          if [ ! -f build/libxsdk.a ]; then
+            make TOOLCHAIN="$XSDK_TOOLCHAIN/bin/powerpc-xsdk-elf-" build/libxsdk.a >> out/ffmpeg-layout.txt 2>&1 || true
+          fi
+          if bash tools/build-ffmpeg-x360.sh xbox > out/ffmpeg-build.log 2>&1; then
+            mkdir -p out/ffmpeg
+            cp -r .work/ffmpeg-xbox/lib .work/ffmpeg-xbox/include out/ffmpeg/
+            echo "FFMPEG BUILD: OK" | tee out/ffmpeg-result.txt
+          else
+            tail -120 out/ffmpeg-build.log > out/ffmpeg-errors.txt || true
+            echo "FFMPEG BUILD: FAILED" | tee out/ffmpeg-result.txt
+          fi
+
       - name: Build FILES oussi classic
         run: |
           set -euxo pipefail
@@ -137,6 +157,10 @@ jobs:
           if [ -f "$HOME/mbedtls-xenon-install/lib/libmbedtls.a" ]; then
             TLS=(-DUPDATE_TLS=ON "-DMBEDTLS_DIR=$HOME/mbedtls-xenon-install")
           fi
+          FFMPEG=()
+          if [ -f "$GITHUB_WORKSPACE/.work/ffmpeg-xbox/lib/libavcodec.a" ]; then
+            FFMPEG=(-DFFMPEG_DIR="$GITHUB_WORKSPACE/.work/ffmpeg-xbox")
+          fi
           H264=()
           if [ -f "$HOME/oh264-cmake/build/libopenh264dec.a" ]; then
             H264=(-DOPENH264_LIB="$HOME/oh264-cmake/build/libopenh264dec.a" -DOPENH264_INC="$HOME/openh264/codec/api/wels")
@@ -144,7 +168,7 @@ jobs:
           cmake -S app/filemanager -B build/glass -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/xsdk.cmake" \
             -DXSDK_TOOLCHAIN="$HOME/xsdk-gcc" \
-            -DCMAKE_BUILD_TYPE=RelWithDebInfo "${TLS[@]}" "${H264[@]}"
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo "${TLS[@]}" "${H264[@]}" "${FFMPEG[@]}"
           cmake --build build/glass 2>&1 | tee out/glass-build.log
           cp build/glass/FILES_oussi.xex "out/FILES oussi.xex"
 
@@ -173,26 +197,6 @@ jobs:
             -DMBEDTLS_DIR="$HOME/mbedtls-xenon-install"
           cmake --build build/downloader
           cp build/downloader/FILES_oussi_downloader.xex "out/FILES oussi downloader.xex"
-
-      - name: Build FFmpeg for the Xbox 360 (H.264 High, AAC, MPEG-TS)
-        continue-on-error: true
-        run: |
-          set -ux
-          mkdir -p out
-          export XSDK_DIR="$GITHUB_WORKSPACE"
-          export XSDK_TOOLCHAIN="$HOME/xsdk-gcc"
-          ls "$XSDK_DIR" "$XSDK_DIR/src" "$XSDK_DIR/include" "$XSDK_DIR/build" > out/ffmpeg-layout.txt 2>&1 || true
-          if [ ! -f build/libxsdk.a ]; then
-            make TOOLCHAIN="$XSDK_TOOLCHAIN/bin/powerpc-xsdk-elf-" build/libxsdk.a >> out/ffmpeg-layout.txt 2>&1 || true
-          fi
-          if bash tools/build-ffmpeg-x360.sh xbox > out/ffmpeg-build.log 2>&1; then
-            mkdir -p out/ffmpeg
-            cp -r .work/ffmpeg-xbox/lib .work/ffmpeg-xbox/include out/ffmpeg/
-            echo "FFMPEG BUILD: OK" | tee out/ffmpeg-result.txt
-          else
-            tail -120 out/ffmpeg-build.log > out/ffmpeg-errors.txt || true
-            echo "FFMPEG BUILD: FAILED" | tee out/ffmpeg-result.txt
-          fi
 
       - uses: actions/upload-artifact@v4
         if: always()
