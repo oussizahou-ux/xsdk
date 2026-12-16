@@ -234,6 +234,20 @@ static int lav_picture(void *c, int w, int h, const uint8_t *y, int ys, const ui
 
 static void sound_out(void *ctx, const int16_t *s, int n) { (void)ctx; stream_audio_push(s, (uint32_t)n); }
 
+/* the code of an FFmpeg-side failure, as the screen shows it:
+ * -7 the container is not known, -9 no H.264/HEVC video in it, -5 the decoder failed,
+ * -10 the picture format is not 4:2:0, -4 out of memory */
+static int lav_error(int r)
+{
+    switch (r) {
+    case -1: return -7;
+    case -2: return -9;
+    case -3: return -5;
+    case -4: return -10;
+    default: return -4;
+    }
+}
+
 static int play_ffmpeg(const char *media, const HlsPlaylist *pl, int start, int end, VideoFrameFn fn, void *ctx)
 {
     LavDec *dec = lavc_dec_open();
@@ -249,7 +263,7 @@ static int play_ffmpeg(const char *media, const HlsPlaylist *pl, int start, int 
         if (fetch(seg, mem_add, &s) != 200 || s.failed) { free(s.data); err = s.failed ? -4 : -3; break; }
         const int r = lavc_dec_segment(dec, s.data, s.len, lav_picture, &p);
         free(s.data);
-        if (r < 0 && !p.stopped) { err = -5; break; }
+        if (r < 0 && !p.stopped) { err = lav_error(r); break; }
     }
     lavc_dec_close(dec);
     free(p.rgb);
@@ -295,7 +309,7 @@ static int play_live_ffmpeg(const char *url, int variant, VideoFrameFn fn, void 
                 if (fetch(seg, mem_add, &s) != 200 || s.failed) { free(s.data); err = s.failed ? -4 : -3; break; }
                 const int r = lavc_dec_segment(dec, s.data, s.len, lav_picture, &p);
                 free(s.data);
-                if (r < 0 && !p.stopped) { err = -5; break; }
+                if (r < 0 && !p.stopped) { err = lav_error(r); break; }
                 snprintf(last, sizeof last, "%s", seg);
                 progressed = 1;
             }

@@ -165,8 +165,8 @@ int lavc_dec_segment(LavDec *d, const uint8_t *data, size_t len, LavFrameFn fn, 
     fmt->pb = pb;
     fmt->flags |= AVFMT_FLAG_CUSTOM_IO;
     int rc = -1, count = 0, vidx = -1, aidx = -1;
-    const AVInputFormat *ts = av_find_input_format("mpegts");
-    if (avformat_open_input(&fmt, NULL, ts, NULL) < 0) goto done_noclose;
+    /* the format is found from the data itself (MPEG-TS, fragmented MP4, ...) */
+    if (avformat_open_input(&fmt, NULL, NULL, NULL) < 0) { rc = -1; goto done_noclose; }
     if (avformat_find_stream_info(fmt, NULL) < 0) { rc = -1; goto done; }
     for (unsigned i = 0; i < fmt->nb_streams; i++) {
         if (fmt->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO &&
