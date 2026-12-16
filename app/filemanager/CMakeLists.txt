@@ -64,12 +64,13 @@ endif()
 # FFmpeg (video decoding of H.264 High and MPEG-TS): on when FFMPEG_DIR holds include/ and lib/ (built by the workflow).
 set(FFMPEG_DIR "" CACHE PATH "Folder with include/ and lib/ of the Xbox FFmpeg build")
 if(FFMPEG_DIR)
-	target_sources(FILES_oussi PRIVATE lavc_dec.c)
+	target_sources(FILES_oussi PRIVATE lavc_dec.c ffmpeg_shim.c)
 	target_include_directories(FILES_oussi PRIVATE ${FFMPEG_DIR}/include)
 	target_compile_definitions(FILES_oussi PRIVATE FFMPEG_ENABLED)
 	target_link_libraries(FILES_oussi PRIVATE
 		${FFMPEG_DIR}/lib/libavformat.a
 		${FFMPEG_DIR}/lib/libavcodec.a
-		${FFMPEG_DIR}/lib/libavutil.a)
+		${FFMPEG_DIR}/lib/libavutil.a
+		${FFMPEG_DIR}/lib/libswresample.a)
 endif()
 xsdk_add_xex(FILES_oussi NAME "${XEX_NAME}")
