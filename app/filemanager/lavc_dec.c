@@ -170,7 +170,8 @@ int lavc_dec_segment(LavDec *d, const uint8_t *data, size_t len, LavFrameFn fn, 
     if (avformat_find_stream_info(fmt, NULL) < 0) { rc = -1; goto done; }
     for (unsigned i = 0; i < fmt->nb_streams; i++) {
         if (fmt->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO &&
-            fmt->streams[i]->codecpar->codec_id == AV_CODEC_ID_H264) { vidx = (int)i; break; }
+            (fmt->streams[i]->codecpar->codec_id == AV_CODEC_ID_H264 ||
+             fmt->streams[i]->codecpar->codec_id == AV_CODEC_ID_HEVC)) { vidx = (int)i; break; }
     }
     if (vidx < 0) { rc = -2; goto done; }
     d->tb = fmt->streams[vidx]->time_base;
@@ -178,7 +179,7 @@ int lavc_dec_segment(LavDec *d, const uint8_t *data, size_t len, LavFrameFn fn, 
         if (fmt->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO) { aidx = (int)i; break; }
     }
     if (!d->ctx) {
-        const AVCodec *codec = avcodec_find_decoder(AV_CODEC_ID_H264);
+        const AVCodec *codec = avcodec_find_decoder(fmt->streams[vidx]->codecpar->codec_id);
         if (!codec) { rc = -3; goto done; }
         d->ctx = avcodec_alloc_context3(codec);
         if (!d->ctx) { rc = -5; goto done; }

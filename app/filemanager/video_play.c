@@ -356,6 +356,21 @@ int video_play_range(const char *url, int variant, int start, int max_segments, 
     return p.shown;
 }
 
+int video_variant_info(const char *url, int index, long *bps, int *width, int *height)
+{
+    char *text = NULL;
+    if (load_text(url, &text) != 0) return 0;
+    static HlsPlaylist pl;
+    const int ok = hls_parse(text, &pl) && pl.is_master && index >= 0 && index < pl.variant_count;
+    if (ok) {
+        *bps = pl.variants[index].bandwidth;
+        *width = pl.variants[index].width;
+        *height = pl.variants[index].height;
+    }
+    free(text);
+    return ok;
+}
+
 int video_play(const char *url, int max_segments, VideoFrameFn fn, void *ctx)
 {
     return video_play_range(url, -1, 0, max_segments, fn, ctx);

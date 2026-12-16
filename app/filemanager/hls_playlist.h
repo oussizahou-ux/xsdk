@@ -12,6 +12,7 @@
 
 typedef struct {
     long bandwidth;                 /* bits per second, 0 if not given */
+    int width, height;              /* from RESOLUTION=WxH, 0 if not given */
     char codecs[HLS_CODECS];        /* e.g. avc1.42e01e,mp4a.40.2 */
     char uri[HLS_URI];
 } HlsVariant;

@@ -67,6 +67,12 @@ bool hls_parse(const char *text, HlsPlaylist *out)
             char b[32];
             if (attr(line, "BANDWIDTH", b, sizeof b)) pv.bandwidth = atol(b);
             attr(line, "CODECS", pv.codecs, sizeof pv.codecs);
+            char res[32];
+            if (attr(line, "RESOLUTION", res, sizeof res)) {
+                pv.width = atoi(res);
+                const char *x = strchr(res, 'x');
+                pv.height = x ? atoi(x + 1) : 0;
+            }
             out->is_master = true;
             pending_variant = true;
         } else if (strncmp(line, "#EXTINF:", 8) == 0) {

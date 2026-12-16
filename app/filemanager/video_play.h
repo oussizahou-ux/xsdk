@@ -24,4 +24,7 @@ extern long video_speed_bps;
 /* 1 while a live stream plays (its list has no end tag) */
 int video_is_live(void);
 
+/* The quality at `index` of a master list: its bandwidth and size. Returns 0 when there is no such quality. */
+int video_variant_info(const char *url, int index, long *bps, int *width, int *height);
+
 #endif

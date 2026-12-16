@@ -2126,7 +2126,7 @@ static int is_m3u8_link(void)
  * The picture is the whole background. A bar at the bottom shows the time, the quality and the speed for a few
  * seconds after a button is pressed. LB and RB move back and forward 10 seconds, Y changes the quality, B stops.
  * A button restarts the playback from the new place (the stream is fetched again from that segment). */
-enum { VA_NONE = 0, VA_BACK, VA_FWD, VA_QUALITY, VA_STOP };
+enum { VA_NONE = 0, VA_BACK, VA_FWD, VA_QUALITY, VA_STOP, VA_SET };
 static int g_vid_action;
 static int g_vid_variant = -1;             /* -1 = automatic (the first quality) */
 static int g_vid_qualities;
@@ -2137,6 +2137,10 @@ static double g_vid_total_secs;
 static double g_vid_overlay_until;         /* wall-clock seconds until the bar is shown */
 static struct timespec g_vid_base;         /* wall clock at the first picture of this run */
 static int g_vid_started;
+/* the quality list (opened with Y): item 0 is Auto, item k is quality k-1 */
+static int g_qopen, g_qsel, g_qcount, g_qpending;
+static long g_qbps[16];
+static int g_qw[16], g_qh[16];
 
 static double vid_wall(void)
 {
@@ -2180,7 +2184,40 @@ static void video_bar(void)
     ui_flush();
 }
 
-/* shows a decoded picture as the whole background, then the bar */
+/* the quality list: a panel with the qualities, the selected one highlighted, and OK / CANCEL */
+static void draw_quality_dialog(void)
+{
+    ui_fill(340.0f, 110.0f, 600.0f, 500.0f, 24.0f, 0xF0101820);
+    ui_flush();
+    put(380, 132, COL_TITLE, "%s", "VIDEO");
+    ui_fill(380.0f, 166.0f, 120.0f, 4.0f, 2.0f, 0xFFE11D48);
+    ui_flush();
+    for (int i = 0; i <= g_qcount; i++) {
+        const int y = 196 + i * 58;
+        if (i == g_qsel) {
+            selection_pill(360.0f, (float)y - 10.0f, 560.0f, 50.0f, 14.0f);
+            ui_flush();
+        }
+        if (i == 0) {
+            put(380, y, COL_TEXT, "%s", "Auto");
+            put(380, y + 24, COL_DIM, "%s", "Adaptive quality based on network");
+        } else {
+            const int k = i - 1;
+            if (g_qw[k] > 0) put(380, y, COL_TEXT, "%dx%d", g_qw[k], g_qh[k]);
+            else put(380, y, COL_TEXT, "Quality %d", k + 1);
+            put(380, y + 24, COL_DIM, "%.2f Mbps", (double)g_qbps[k] / 1000000.0);
+        }
+        if (i == g_vid_variant + 1) put(830, y, COL_MARK, "%s", "current");
+    }
+    ui_fill(640.0f, 540.0f, 110.0f, 40.0f, 20.0f, 0x40FFFFFF);
+    ui_fill(770.0f, 540.0f, 110.0f, 40.0f, 20.0f, 0xFFE11D48);
+    ui_flush();
+    put(668, 550, COL_TEXT, "%s", "CANCEL");
+    put(806, 550, 0xFFFFFFFF, "%s", "OK");
+    ui_flush();
+}
+
+/* shows a decoded picture as the whole background, then the bar, and the quality list when it is open */
 static void video_show(void)
 {
     uint32_t address;
@@ -2192,6 +2229,7 @@ static void video_show(void)
     ui_flush();
     video_badge();
     video_bar();
+    if (g_qopen) draw_quality_dialog();
     xsdk_gpu_resolve(address, g_scr_w, g_scr_h, COL_BG);
     xsdk_present_end();
 }
@@ -2214,13 +2252,25 @@ static int video_on_picture(void *ctx, const uint16_t *rgb, int w, int h, double
         video_show();
     }                                            /* later than that: skip the drawing, keep up with the time */
     const Pad p = read_pad();
+    if (g_qopen) {                               /* the quality list takes the buttons */
+        if (p.pressed & PAD_UP) g_qsel = g_qsel > 0 ? g_qsel - 1 : g_qcount;
+        if (p.pressed & PAD_DOWN) g_qsel = g_qsel < g_qcount ? g_qsel + 1 : 0;
+        if (p.pressed & PAD_A) {
+            g_qpending = g_qsel - 1;             /* -1 = Auto */
+            g_qopen = 0;
+            g_vid_action = VA_SET;
+            return 1;
+        }
+        if (p.pressed & PAD_B) g_qopen = 0;
+        return 0;
+    }
     if (p.pressed & (PAD_B | PAD_LB | PAD_RB | PAD_Y)) g_vid_overlay_until = vid_wall() + 4.0;
     if (p.pressed & PAD_B) { g_vid_action = VA_STOP; return 1; }
     if (!video_is_live()) {                     /* a live stream has no back or forward */
         if (p.pressed & PAD_LB) { g_vid_action = VA_BACK; return 1; }
         if (p.pressed & PAD_RB) { g_vid_action = VA_FWD; return 1; }
     }
-    if (p.pressed & PAD_Y) { g_vid_action = VA_QUALITY; return 1; }
+    if (p.pressed & PAD_Y) { g_qopen = 1; g_qsel = g_vid_variant + 1; return 0; }
     return 0;
 }
 
@@ -2235,6 +2285,16 @@ static void video_run(const char *url)
     }
     g_vid_variant = -1;
     g_vid_start_seg = 0;
+    g_qopen = 0;
+    g_qcount = g_vid_qualities > 16 ? 16 : g_vid_qualities;
+    for (int k = 0; k < g_qcount; k++) {
+        long bps = 0;
+        int w = 0, h = 0;
+        if (!video_variant_info(url, k, &bps, &w, &h)) { bps = 0; w = 0; h = 0; }
+        g_qbps[k] = bps;
+        g_qw[k] = w;
+        g_qh[k] = h;
+    }
     g_vid_total_secs = video_time_of(url, g_vid_variant, 1000000);
     g_vid_overlay_until = vid_wall() + 4.0;
     int rc = 0;
@@ -2250,8 +2310,8 @@ static void video_run(const char *url)
             g_vid_start_seg = video_segment_at(url, g_vid_variant, t);
             continue;
         }
-        if (g_vid_action == VA_QUALITY) {
-            g_vid_variant = g_vid_variant + 1 < g_vid_qualities ? g_vid_variant + 1 : -1;
+        if (g_vid_action == VA_SET) {
+            g_vid_variant = g_qpending;
             g_vid_start_seg = video_segment_at(url, g_vid_variant, g_vid_now_secs);
             continue;
         }
