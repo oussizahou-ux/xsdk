@@ -16,6 +16,8 @@ struct LavDec {
     AVFrame *frame;
     AVPacket *pkt;
     AVRational tb;            /* time base of the current segment */
+    uint8_t *conv[3];         /* 8-bit planes made from a 10-bit picture */
+    size_t convcap[3];
     int64_t t0;               /* the first picture timestamp (in tb units) */
     int have_t0;
     int64_t fallback;        /* picture count, for streams without timestamps */
@@ -54,6 +56,7 @@ void lavc_dec_close(LavDec *d)
     avcodec_free_context(&d->ctx);
     avcodec_free_context(&d->actx);
     av_channel_layout_uninit(&d->a_layout);
+    for (int i = 0; i < 3; i++) free(d->conv[i]);
     av_frame_free(&d->frame);
     av_frame_free(&d->aframe);
     swr_free(&d->swr);
@@ -79,7 +82,36 @@ static int mem_read(void *opaque, uint8_t *buf, int size)
 static int emit(LavDec *d, LavFrameFn fn, void *ctx, int *count)
 {
     AVFrame *f = d->frame;
-    if (f->format != AV_PIX_FMT_YUV420P) return -4;
+    const uint8_t *py[3] = { f->data[0], f->data[1], f->data[2] };
+    int ls[3] = { f->linesize[0], f->linesize[1], f->linesize[2] };
+    const int w = f->width, h = f->height, cw = (w + 1) / 2, ch = (h + 1) / 2;
+    if (f->format == AV_PIX_FMT_YUV420P || f->format == AV_PIX_FMT_YUVJ420P) {
+        /* the same layout (YUVJ only differs in its full value range) */
+    } else if (f->format == AV_PIX_FMT_YUV420P10LE) {
+        /* 10-bit: each sample is two bytes, little-endian; keep the top 8 bits */
+        const int pw[3] = { w, cw, cw }, ph[3] = { h, ch, ch };
+        for (int p = 0; p < 3; p++) {
+            const size_t need = (size_t)pw[p] * ph[p];
+            if (need > d->convcap[p]) {
+                uint8_t *n = realloc(d->conv[p], need);
+                if (!n) return -4;
+                d->conv[p] = n;
+                d->convcap[p] = need;
+            }
+            for (int r = 0; r < ph[p]; r++) {
+                const uint8_t *src = f->data[p] + (size_t)r * f->linesize[p];
+                uint8_t *dst = d->conv[p] + (size_t)r * pw[p];
+                for (int k = 0; k < pw[p]; k++) {
+                    const unsigned v = (unsigned)src[2 * k] | ((unsigned)src[2 * k + 1] << 8);
+                    dst[k] = (uint8_t)(v >> 2);
+                }
+            }
+            py[p] = d->conv[p];
+            ls[p] = pw[p];
+        }
+    } else {
+        return -4;
+    }
     double secs;
     /* the packet timestamp (pts) is the reliable one for TS; best_effort is not used */
     const int64_t ts = f->pts;
@@ -90,7 +122,7 @@ static int emit(LavDec *d, LavFrameFn fn, void *ctx, int *count)
         secs = (double)d->fallback / 25.0;
     }
     d->fallback++;
-    const int r = fn(ctx, f->width, f->height, f->data[0], f->linesize[0], f->data[1], f->data[2], f->linesize[1], secs);
+    const int r = fn(ctx, w, h, py[0], ls[0], py[1], py[2], ls[1], secs);
     (*count)++;
     return r != 0 ? 1 : 0;
 }

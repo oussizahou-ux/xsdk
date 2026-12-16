@@ -248,6 +248,16 @@ static int lav_error(int r)
     }
 }
 
+/* the code of a download failure: -11 this build cannot use https, -12 the server answered with an error
+ * (the link expired or the file is gone), -13 the connection failed, -14 a live stream stopped giving segments */
+static int fetch_error(int rc, int failed)
+{
+    if (failed) return -4;
+    if (rc == -8) return -11;
+    if (rc > 0) return -12;
+    return -13;
+}
+
 static int play_ffmpeg(const char *media, const HlsPlaylist *pl, int start, int end, VideoFrameFn fn, void *ctx)
 {
     LavDec *dec = lavc_dec_open();
@@ -260,7 +270,8 @@ static int play_ffmpeg(const char *media, const HlsPlaylist *pl, int start, int 
         char seg[512];
         absolute(media, pl->segments[i].uri, seg, sizeof seg);
         Mem s = { 0, 0, 0, 0 };
-        if (fetch(seg, mem_add, &s) != 200 || s.failed) { free(s.data); err = s.failed ? -4 : -3; break; }
+        const int frc = fetch(seg, mem_add, &s);
+        if (frc != 200 || s.failed) { free(s.data); err = fetch_error(frc, s.failed); break; }
         const int r = lavc_dec_segment(dec, s.data, s.len, lav_picture, &p);
         free(s.data);
         if (r < 0 && !p.stopped) { err = lav_error(r); break; }
@@ -306,7 +317,8 @@ static int play_live_ffmpeg(const char *url, int variant, VideoFrameFn fn, void 
                 char seg[512];
                 absolute(media, pl.segments[i].uri, seg, sizeof seg);
                 Mem s = { 0, 0, 0, 0 };
-                if (fetch(seg, mem_add, &s) != 200 || s.failed) { free(s.data); err = s.failed ? -4 : -3; break; }
+                const int frc = fetch(seg, mem_add, &s);
+        if (frc != 200 || s.failed) { free(s.data); err = fetch_error(frc, s.failed); break; }
                 const int r = lavc_dec_segment(dec, s.data, s.len, lav_picture, &p);
                 free(s.data);
                 if (r < 0 && !p.stopped) { err = lav_error(r); break; }
@@ -317,7 +329,7 @@ static int play_live_ffmpeg(const char *url, int variant, VideoFrameFn fn, void 
             if (pl.ended) break;                  /* the broadcast is over */
             idle = progressed ? 0 : idle + 1;
         }
-        if (idle > 60) { err = -3; break; }       /* a minute without any new segment */
+        if (idle > 60) { err = -14; break; }       /* a minute without any new segment */
         if (p.stopped) break;
         struct timespec t = { 1, 0 };
         nanosleep(&t, NULL);
@@ -352,7 +364,8 @@ int video_play_range(const char *url, int variant, int start, int max_segments, 
         char seg[512];
         absolute(media, pl.segments[i].uri, seg, sizeof seg);
         Mem s = { 0, 0, 0, 0 };
-        if (fetch(seg, mem_add, &s) != 200 || s.failed) { free(s.data); free(video.data.data); return s.failed ? -4 : -3; }
+        const int frc = fetch(seg, mem_add, &s);
+        if (frc != 200 || s.failed) { free(s.data); free(video.data.data); return fetch_error(frc, s.failed); }
         ts_demux_timed(s.data, s.len, keep_video, &video);
         free(s.data);
         if (video.data.failed) { free(video.data.data); return -4; }
