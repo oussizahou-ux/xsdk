@@ -8,6 +8,7 @@
 typedef struct {
     void (*start)(void (*fn)(void *), void *ctx);   /* runs fn(ctx) on another thread; NULL = no thread */
     void (*sleep_ms)(int ms);
+    int (*cancelled)(void);                          /* polled while waiting; non-zero = stop (may be NULL) */
 } PrefetchHost;
 
 /* downloads one address: returns the HTTP status (200 = ok) or a negative error; *data is malloc'ed */

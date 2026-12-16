@@ -121,7 +121,15 @@ static int open_media(const char *url, int variant, char media_url[512], HlsPlay
     if (qualities) *qualities = pl->is_master ? pl->variant_count : 0;
     if (pl->is_master) {
         if (pl->variant_count == 0) return -2;
-        const int pick = variant >= 0 && variant < pl->variant_count ? variant : 0;
+        /* automatic: the lightest quality, so the download keeps up; a chosen quality is used as it is */
+        int pick = 0;
+        if (variant >= 0 && variant < pl->variant_count) {
+            pick = variant;
+        } else {
+            for (int k = 1; k < pl->variant_count; k++) {
+                if (pl->variants[k].bandwidth > 0 && pl->variants[k].bandwidth < pl->variants[pick].bandwidth) pick = k;
+            }
+        }
         char next[512];
         absolute(cur, pl->variants[pick].uri, next, sizeof next);
         snprintf(cur, sizeof cur, "%s", next);
@@ -302,6 +310,7 @@ static int play_ffmpeg(const char *media, const HlsPlaylist *pl, int start, int 
         size_t len = 0;
         const int r = prefetch_next(pf, &d, &len);
         if (r == 0) break;                          /* all the segments are played */
+        if (r == -20) break;                        /* stopped by the user while it waited */
         if (r != 1) { err = fetch_error(r, 0); break; }
         const int dr = lavc_dec_segment(dec, d, len, lav_picture, &p);
         free(d);

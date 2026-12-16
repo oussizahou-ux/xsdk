@@ -2140,6 +2140,7 @@ static double g_vid_total_secs;
 static double g_vid_overlay_until;         /* wall-clock seconds until the bar is shown */
 static struct timespec g_vid_base;         /* wall clock at the first picture of this run */
 static int g_vid_started;
+static int g_vid_buffering;               /* 1 while the decoder waits for the next segment */
 /* the quality list (opened with Y): item 0 is Auto, item k is quality k-1 */
 static int g_qopen, g_qsel, g_qcount, g_qpending;
 static long g_qbps[16];
@@ -2177,7 +2178,8 @@ static void video_bar(void)
     vid_time_text(g_vid_total_secs, total);
     ui_fill(0.0f, 600.0f, 1280.0f, 120.0f, 0.0f, 0xB0060B14);
     ui_flush();
-    if (video_is_live()) put(40, 612, COL_TEXT, "%s", "Live");
+    if (g_vid_buffering) put(40, 612, COL_MARK, "%s", "Buffering...");
+    else if (video_is_live()) put(40, 612, COL_TEXT, "%s", "Live");
     else put(40, 612, COL_TEXT, "%s / %s", now, total);
     if (g_vid_variant < 0)
         put(300, 612, COL_MARK, "Quality: auto   Speed: %ld KB/s", video_speed_bps / 1024);
@@ -2241,6 +2243,7 @@ static void video_show(void)
 static int video_on_picture(void *ctx, const uint16_t *rgb, int w, int h, double seconds)
 {
     (void)ctx;
+    g_vid_buffering = 0;
     struct timespec now;
     clock_gettime(CLOCK_REALTIME, &now);
     if (!g_vid_started) { g_vid_base = now; g_vid_started = 1; }
@@ -3390,7 +3393,23 @@ static void pf_start(void (*fn)(void *), void *ctx)
     if (!NT_SUCCESS(xsdk_thread_create(&th, 512 * 1024, pf_entry, j))) free(j);
 }
 static void pf_sleep(int ms) { xsdk_thread_sleep((uint32_t)ms); }
-static const PrefetchHost g_pf_host = { pf_start, pf_sleep };
+/* polled while the decoder waits for a segment: keeps the buttons working (B stops) and redraws the bar */
+static int pf_cancelled(void)
+{
+    static double last_draw = 0.0;
+    const Pad p = read_pad();
+    if (p.pressed & PAD_B) { g_vid_action = VA_STOP; return 1; }
+    g_vid_buffering = 1;
+    const double now = vid_wall();
+    if (now - last_draw >= 0.5) {
+        last_draw = now;
+        g_vid_overlay_until = now + 1.5;
+        video_show();
+    }
+    return 0;
+}
+
+static const PrefetchHost g_pf_host = { pf_start, pf_sleep, pf_cancelled };
 #endif
 
 int main(void)

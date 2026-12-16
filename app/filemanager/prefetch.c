@@ -67,7 +67,10 @@ int prefetch_next(Prefetch *p, uint8_t **data, size_t *len)
     const int i = p->consumed;
     if (i >= p->count) return 0;
     if (p->threaded) {
-        while (__atomic_load_n(&p->produced, __ATOMIC_ACQUIRE) <= i) p->host.sleep_ms(2);
+        while (__atomic_load_n(&p->produced, __ATOMIC_ACQUIRE) <= i) {
+            if (p->host.cancelled && p->host.cancelled()) return -20;   /* the user stopped it */
+            p->host.sleep_ms(2);
+        }
     } else {
         download_one(p, i);
     }
