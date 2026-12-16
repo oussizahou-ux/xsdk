@@ -34,6 +34,9 @@
 #include "net_http.h"
 #include "stream_audio.h"
 #ifdef H264_ENABLED
+#include "prefetch.h"
+#endif
+#ifdef H264_ENABLED
 #include "video_play.h"
 #endif
 #include "update_http.h"
@@ -3367,10 +3370,36 @@ static void draw_frame(void)
 
 enum { BUFFERS = 2, SWAP_INTERVAL = 1, BEGIN_TIMEOUT_MS = 5000 };
 
+#ifdef H264_ENABLED
+/* the download-ahead thread: runs one function on a new console thread, and sleeps (for the wait loops) */
+struct PfJob { void (*fn)(void *); void *ctx; };
+static uint32_t pf_entry(void *c)
+{
+    struct PfJob *j = c;
+    j->fn(j->ctx);
+    free(j);
+    return 0;
+}
+static void pf_start(void (*fn)(void *), void *ctx)
+{
+    struct PfJob *j = malloc(sizeof *j);
+    if (!j) return;
+    j->fn = fn;
+    j->ctx = ctx;
+    HANDLE th = 0;
+    if (!NT_SUCCESS(xsdk_thread_create(&th, 512 * 1024, pf_entry, j))) free(j);
+}
+static void pf_sleep(int ms) { xsdk_thread_sleep((uint32_t)ms); }
+static const PrefetchHost g_pf_host = { pf_start, pf_sleep };
+#endif
+
 int main(void)
 {
     xsdk_log_write("files: start (FILES oussi, by oussixit)");
     config_load();
+#ifdef H264_ENABLED
+    video_set_prefetch_host(&g_pf_host);
+#endif
     NTSTATUS st = xsdk_gpu_open();
     if (!NT_SUCCESS(st)) {
         xsdk_log_write("files: xsdk_gpu_open failed: 0x%08X", (unsigned)st);

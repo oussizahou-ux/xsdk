@@ -27,4 +27,8 @@ int video_is_live(void);
 /* The quality at `index` of a master list: its bandwidth and size. Returns 0 when there is no such quality. */
 int video_variant_info(const char *url, int index, long *bps, int *width, int *height);
 
+#include "prefetch.h"
+/* The thread functions the app gives for the download-ahead (NULL = download in the same thread). */
+void video_set_prefetch_host(const PrefetchHost *h);
+
 #endif

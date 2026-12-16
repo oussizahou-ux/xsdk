@@ -16,7 +16,12 @@
 #ifdef FFMPEG_ENABLED
 #include "lavc_dec.h"
 #include "stream_audio.h"
+#include "prefetch.h"
 #endif
+
+/* the host's thread functions for the prefetch (set once by the app; NULL = download in the same thread) */
+static const PrefetchHost *g_pf_host = NULL;
+void video_set_prefetch_host(const PrefetchHost *h) { g_pf_host = h; }
 #include <time.h>
 
 static int g_live = 0;
@@ -258,6 +263,16 @@ static int fetch_error(int rc, int failed)
     return -13;
 }
 
+static int pf_fetch(const char *url, uint8_t **data, size_t *len)
+{
+    Mem m = { 0, 0, 0, 0 };
+    const int rc = fetch(url, mem_add, &m);
+    if (rc != 200 || m.failed) { free(m.data); return m.failed ? -4 : rc; }
+    *data = m.data;
+    *len = m.len;
+    return 200;
+}
+
 static int play_ffmpeg(const char *media, const HlsPlaylist *pl, int start, int end, VideoFrameFn fn, void *ctx)
 {
     LavDec *dec = lavc_dec_open();
@@ -266,16 +281,36 @@ static int play_ffmpeg(const char *media, const HlsPlaylist *pl, int start, int 
     stream_audio_reset();
     LavPlay p = { fn, ctx, NULL, 0, 0, 0 };
     int err = 0;
-    for (int i = start; i < end && !p.stopped; i++) {
-        char seg[512];
-        absolute(media, pl->segments[i].uri, seg, sizeof seg);
-        Mem s = { 0, 0, 0, 0 };
-        const int frc = fetch(seg, mem_add, &s);
-        if (frc != 200 || s.failed) { free(s.data); err = fetch_error(frc, s.failed); break; }
-        const int r = lavc_dec_segment(dec, s.data, s.len, lav_picture, &p);
-        free(s.data);
-        if (r < 0 && !p.stopped) { err = lav_error(r); break; }
+    const int n = end - start;
+    char (*urls)[512] = n > 0 ? malloc((size_t)n * sizeof *urls) : NULL;
+    const char **ptrs = n > 0 ? malloc((size_t)n * sizeof *ptrs) : NULL;
+    if (!urls || !ptrs) { free(urls); free(ptrs); lavc_dec_close(dec); return -4; }
+    /* about ten seconds are downloaded ahead of the decoder */
+    double secs = 0.0;
+    int ahead = 1;
+    for (int k = 0; k < n; k++) {
+        absolute(media, pl->segments[start + k].uri, urls[k], sizeof urls[k]);
+        ptrs[k] = urls[k];
+        if (secs < 10.0) { ahead = k + 1; secs += pl->segments[start + k].duration; }
     }
+    if (ahead < 2) ahead = 2;
+    if (ahead > 16) ahead = 16;
+    Prefetch *pf = prefetch_open(ptrs, n, ahead, g_pf_host, pf_fetch);
+    if (!pf) { free(urls); free(ptrs); lavc_dec_close(dec); return -4; }
+    for (;;) {
+        uint8_t *d = NULL;
+        size_t len = 0;
+        const int r = prefetch_next(pf, &d, &len);
+        if (r == 0) break;                          /* all the segments are played */
+        if (r != 1) { err = fetch_error(r, 0); break; }
+        const int dr = lavc_dec_segment(dec, d, len, lav_picture, &p);
+        free(d);
+        if (p.stopped) break;
+        if (dr < 0) { err = lav_error(dr); break; }
+    }
+    prefetch_close(pf);
+    free(urls);
+    free(ptrs);
     lavc_dec_close(dec);
     free(p.rgb);
     if (err < 0 && !p.stopped) return err;
