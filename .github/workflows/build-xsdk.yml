@@ -174,6 +174,26 @@ jobs:
           cmake --build build/downloader
           cp build/downloader/FILES_oussi_downloader.xex "out/FILES oussi downloader.xex"
 
+      - name: Build FFmpeg for the Xbox 360 (H.264 High, AAC, MPEG-TS)
+        continue-on-error: true
+        run: |
+          set -ux
+          mkdir -p out
+          export XSDK_DIR="$GITHUB_WORKSPACE"
+          export XSDK_TOOLCHAIN="$HOME/xsdk-gcc"
+          ls "$XSDK_DIR" "$XSDK_DIR/src" "$XSDK_DIR/include" "$XSDK_DIR/build" > out/ffmpeg-layout.txt 2>&1 || true
+          if [ ! -f build/libxsdk.a ]; then
+            make TOOLCHAIN="$XSDK_TOOLCHAIN/bin/powerpc-xsdk-elf-" build/libxsdk.a >> out/ffmpeg-layout.txt 2>&1 || true
+          fi
+          if bash tools/build-ffmpeg-x360.sh xbox > out/ffmpeg-build.log 2>&1; then
+            mkdir -p out/ffmpeg
+            cp -r .work/ffmpeg-xbox/lib .work/ffmpeg-xbox/include out/ffmpeg/
+            echo "FFMPEG BUILD: OK" | tee out/ffmpeg-result.txt
+          else
+            tail -120 out/ffmpeg-build.log > out/ffmpeg-errors.txt || true
+            echo "FFMPEG BUILD: FAILED" | tee out/ffmpeg-result.txt
+          fi
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
