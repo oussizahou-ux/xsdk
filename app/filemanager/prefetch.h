@@ -21,4 +21,10 @@ Prefetch *prefetch_open(const char **urls, int count, int ahead, const PrefetchH
 int prefetch_next(Prefetch *p, uint8_t **data, size_t *len);
 void prefetch_close(Prefetch *p);
 
+/* Same, but each downloaded segment is kept on disk in `dir` (files b000000.seg, ...) instead of memory, so a
+ * longer part of the stream can be kept ahead. `ahead` counts segments. The files are removed as they are read,
+ * and the rest is removed on close. Returns NULL when the folder is not usable. */
+Prefetch *prefetch_open_disk(const char **urls, int count, int ahead, const PrefetchHost *host,
+                             PrefetchFetchFn fetch, const char *dir);
+
 #endif

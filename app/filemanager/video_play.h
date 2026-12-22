@@ -21,6 +21,9 @@ double video_time_of(const char *url, int variant, int index);
 /* The speed of the last downloads, in bytes per second. */
 extern long video_speed_bps;
 
+/* 1 once after the decoder stays behind the stream (read clears it) */
+int video_decode_too_slow(void);
+
 /* 1 while a live stream plays (its list has no end tag) */
 int video_is_live(void);
 
@@ -30,5 +33,7 @@ int video_variant_info(const char *url, int index, long *bps, int *width, int *h
 #include "prefetch.h"
 /* The thread functions the app gives for the download-ahead (NULL = download in the same thread). */
 void video_set_prefetch_host(const PrefetchHost *h);
+/* a folder where about a minute of segments is kept on disk ahead of the decoder (NULL = in memory) */
+void video_set_buffer_dir(const char *dir);
 
 #endif

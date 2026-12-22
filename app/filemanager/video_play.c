@@ -22,9 +22,26 @@
 /* the host's thread functions for the prefetch (set once by the app; NULL = download in the same thread) */
 static const PrefetchHost *g_pf_host = NULL;
 void video_set_prefetch_host(const PrefetchHost *h) { g_pf_host = h; }
+
+/* the folder where the segments are kept ahead (NULL = in memory, about ten seconds) */
+static const char *g_disk_dir = NULL;
+void video_set_buffer_dir(const char *dir) { g_disk_dir = dir; }
 #include <time.h>
 
 static int g_live = 0;
+static int g_too_slow = 0;   /* set when decoding stays behind the stream (the app then lowers the quality) */
+int video_decode_too_slow(void)
+{
+    const int r = g_too_slow;
+    g_too_slow = 0;
+    return r;
+}
+static double mono_secs(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_REALTIME, &t);
+    return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
+}
 int video_is_live(void) { return g_live; }
 
 typedef struct { uint8_t *data; size_t len, cap; int failed; } Mem;
@@ -299,12 +316,14 @@ static int play_ffmpeg(const char *media, const HlsPlaylist *pl, int start, int 
     for (int k = 0; k < n; k++) {
         absolute(media, pl->segments[start + k].uri, urls[k], sizeof urls[k]);
         ptrs[k] = urls[k];
-        if (secs < 10.0) { ahead = k + 1; secs += pl->segments[start + k].duration; }
+        if (secs < (g_disk_dir ? 60.0 : 10.0)) { ahead = k + 1; secs += pl->segments[start + k].duration; }
     }
     if (ahead < 2) ahead = 2;
-    if (ahead > 16) ahead = 16;
-    Prefetch *pf = prefetch_open(ptrs, n, ahead, g_pf_host, pf_fetch);
+    if (!g_disk_dir && ahead > 16) ahead = 16;
+    Prefetch *pf = g_disk_dir ? prefetch_open_disk(ptrs, n, ahead, g_pf_host, pf_fetch, g_disk_dir)
+                              : prefetch_open(ptrs, n, ahead, g_pf_host, pf_fetch);
     if (!pf) { free(urls); free(ptrs); lavc_dec_close(dec); return -4; }
+    int i_seg = 0, slow_strikes = 0, skipping = 0;
     for (;;) {
         uint8_t *d = NULL;
         size_t len = 0;
@@ -312,10 +331,21 @@ static int play_ffmpeg(const char *media, const HlsPlaylist *pl, int start, int 
         if (r == 0) break;                          /* all the segments are played */
         if (r == -20) break;                        /* stopped by the user while it waited */
         if (r != 1) { err = fetch_error(r, 0); break; }
+        /* how long this segment took to decode, against how long it lasts */
+        const double t0 = mono_secs();
         const int dr = lavc_dec_segment(dec, d, len, lav_picture, &p);
+        const double took = mono_secs() - t0;
         free(d);
         if (p.stopped) break;
         if (dr < 0) { err = lav_error(dr); break; }
+        const double dur = (i_seg < end - start) ? pl->segments[start + i_seg].duration : 2.0;
+        i_seg++;
+        if (took > dur) {
+            if (++slow_strikes >= 2 && !skipping) { skipping = 1; lavc_dec_set_skip_nonref(dec, 1); }
+            if (slow_strikes >= 4) { g_too_slow = 1; break; }
+        } else {
+            slow_strikes = 0;
+        }
     }
     prefetch_close(pf);
     free(urls);

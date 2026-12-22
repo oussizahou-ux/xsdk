@@ -29,6 +29,7 @@ struct LavDec {
     int swr_ch;
     LavAudioFn afn;
     void *actx_user;
+    int skip_nonref;          /* 1: the decoder skips pictures that are not used as references (faster) */
     int a_rate;               /* from the audio stream: used when a frame does not say */
     AVChannelLayout a_layout;
 };
@@ -215,6 +216,12 @@ int lavc_dec_segment(LavDec *d, const uint8_t *data, size_t len, LavFrameFn fn, 
         if (!codec) { rc = -3; goto done; }
         d->ctx = avcodec_alloc_context3(codec);
         if (!d->ctx) { rc = -5; goto done; }
+        /* less work per picture, so the decoder keeps up with the stream: skip the smoothing filter on pictures
+         * that are not used as references, and use the fast decoding paths (a small loss of sharpness) */
+        d->ctx->thread_count = 1;
+        d->ctx->skip_loop_filter = AVDISCARD_NONREF;
+        d->ctx->flags2 |= AV_CODEC_FLAG2_FAST;
+        d->ctx->skip_frame = d->skip_nonref ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
         if (avcodec_parameters_to_context(d->ctx, fmt->streams[vidx]->codecpar) < 0) { rc = -3; goto done; }
         if (avcodec_open2(d->ctx, codec, NULL) < 0) { rc = -3; goto done; }
     }
@@ -268,4 +275,11 @@ done_noclose:
     avformat_free_context(fmt);
     avio_context_free(&pb);
     return rc;
+}
+
+void lavc_dec_set_skip_nonref(LavDec *d, int on)
+{
+    if (!d) return;
+    d->skip_nonref = on ? 1 : 0;
+    if (d->ctx) d->ctx->skip_frame = d->skip_nonref ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
 }
