@@ -770,6 +770,7 @@ static void *job_main(void *arg)
                 base = base ? base + 1 : src;
                 snprintf(out, sizeof out, "%s/%.*s", dst, (int)(strlen(base) - 3), base);
                 rc = fo_mkdirs(dst) == FO_OK && gz_to_file(src, out) == 0 ? FO_OK : FO_ERR_ZIP;
+            }
             else if (sl > 3 && !strcasecmp(src + sl - 3, ".7z"))
                 rc = fo_extract_7z_pw(j, src, dst, g_job.password[0] ? g_job.password : NULL);
             else
