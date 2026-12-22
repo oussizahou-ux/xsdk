@@ -33,6 +33,10 @@
 #include "update.h"
 #include "net_http.h"
 #include "stream_audio.h"
+#include "iso9660.h"
+#include "tar_x.h"
+#include "gzip_x.h"
+#include "zipcore.h"
 #ifdef H264_ENABLED
 #include "prefetch.h"
 #endif
@@ -162,6 +166,8 @@ static uint32_t g_scr_w = 1280, g_scr_h = 720;   /* the screen size, set when it
 #define INSTALL_XEX "hdd:/FILES oussi/FILES oussi.xex"
 static int g_menu_theme = 0;                  /* 0 blue, 1 dark, 2 purple, 3 green, 4 warm */
 static int g_view_grid = 0;                   /* 0 list, 1 tiles (the folders as big tiles, like Windows) */
+/* SIML.ZIP look: the list on the left, a details card on the right (set in Settings, View row) */
+static int g_siml = 0;
 enum { GRID_COLS = 4, GRID_ROWS = 3, TILE_W = 280, TILE_H = 150, GRID_X = 60, GRID_Y = 136 };
 static int g_folder_color = 0;                /* 0 blue, 1 green, 2 purple, 3 orange, 4 white */
 static const uint32_t FOLDER_COLORS[5] = { 0xFF64D2FF, 0xFF30D158, 0xFFBF5AF2, 0xFFFF9F0A, 0xFFFFFFFF };
@@ -748,7 +754,23 @@ static void *job_main(void *arg)
             }
             snprintf(g_job.made, sizeof g_job.made, "%s", dst);
             const size_t sl = strlen(src);
-            if (sl > 3 && !strcasecmp(src + sl - 3, ".7z"))
+            if (sl > 4 && !strcasecmp(src + sl - 4, ".iso"))
+                rc = iso_extract(src, dst, fo_mkdirs) == 0 ? FO_OK : FO_ERR_PATH;
+            else if ((sl > 7 && !strcasecmp(src + sl - 7, ".tar.gz")) || (sl > 4 && !strcasecmp(src + sl - 4, ".tgz"))) {
+                /* gunzip to a temporary tar on the drive, then extract the tar */
+                static const char tmp_tar[] = "hdd:/FLO/tmp_extract.tar";
+                rc = gz_to_file(src, tmp_tar) == 0 && tar_extract(tmp_tar, dst, fo_mkdirs) == 0 ? FO_OK : FO_ERR_ZIP;
+                remove(tmp_tar);
+            } else if (sl > 4 && !strcasecmp(src + sl - 4, ".tar")) {
+                rc = tar_extract(src, dst, fo_mkdirs) == 0 ? FO_OK : FO_ERR_ZIP;
+            } else if (sl > 3 && !strcasecmp(src + sl - 3, ".gz")) {
+                /* a single gzipped file: its name without the .gz goes into the destination */
+                char out[FO_PATH];
+                const char *base = strrchr(src, '/');
+                base = base ? base + 1 : src;
+                snprintf(out, sizeof out, "%s/%.*s", dst, (int)(strlen(base) - 3), base);
+                rc = fo_mkdirs(dst) == FO_OK && gz_to_file(src, out) == 0 ? FO_OK : FO_ERR_ZIP;
+            else if (sl > 3 && !strcasecmp(src + sl - 3, ".7z"))
                 rc = fo_extract_7z_pw(j, src, dst, g_job.password[0] ? g_job.password : NULL);
             else
                 rc = fo_extract_zip_pw(j, src, dst, g_job.password[0] ? g_job.password : NULL);
@@ -951,7 +973,11 @@ static void menu_run(MenuItem m)
             size_t l = strlen(sel[i]);
             const int is_zip = l > 4 && !strcasecmp(sel[i] + l - 4, ".zip");
             const int is_7z = l > 3 && !strcasecmp(sel[i] + l - 3, ".7z");
-            if ((is_zip || is_7z) && !fo_is_dir(sel[i])) {
+            const int is_iso = l > 4 && !strcasecmp(sel[i] + l - 4, ".iso");
+            const int is_tar = (l > 4 && !strcasecmp(sel[i] + l - 4, ".tar")) || (l > 7 && !strcasecmp(sel[i] + l - 7, ".tar.gz"))
+                               || (l > 4 && !strcasecmp(sel[i] + l - 4, ".tgz"));
+            const int is_gz = !is_tar && l > 3 && !strcasecmp(sel[i] + l - 3, ".gz");
+            if ((is_zip || is_7z || is_iso || is_tar || is_gz) && !fo_is_dir(sel[i])) {
                 if (zips != i)
                     memcpy(sel[zips], sel[i], FO_PATH);
                 zips++;
@@ -1322,7 +1348,12 @@ static void settings_update(const Pad *p)
         case SET_ICONS: g_icon_size = (g_icon_size + dir + 3) % 3; config_save(); break;
         case SET_ACCENT: g_accent = (g_accent + dir + 4) % 4; config_save(); break;
         case SET_FOLDER: g_folder_style = (g_folder_style + dir + 3) % 3; config_save(); break;
-        case SET_VIEW: g_view_grid = !g_view_grid; config_save(); break;
+        case SET_VIEW:                          /* list -> tiles -> SIML.ZIP -> list */
+            if (g_siml) { g_siml = 0; g_view_grid = 0; }
+            else if (g_view_grid) { g_view_grid = 0; g_siml = 1; }
+            else g_view_grid = 1;
+            config_save();
+            break;
         case SET_DOWNLOAD:
 #ifndef UI_CLASSIC
             if (p->pressed & PAD_A) { dl_open(); sfx(SFX_SELECT); }
@@ -2282,6 +2313,9 @@ static int video_on_picture(void *ctx, const uint16_t *rgb, int w, int h, double
 
 static void video_run(const char *url)
 {
+    /* about a minute of the stream is kept ahead on the hard drive (created if missing) */
+    if (fo_mkdirs("hdd:/FLO/BUFFER") == FO_OK) video_set_buffer_dir("hdd:/FLO/BUFFER");
+    else video_set_buffer_dir(NULL);
     g_vid_qualities = video_variant_count(url, -1);
     if (g_vid_qualities < 0) {
         snprintf(g_dl_status, sizeof g_dl_status, "%s", "Could not read the video list");
@@ -2320,6 +2354,21 @@ static void video_run(const char *url)
             g_vid_variant = g_qpending;
             g_vid_start_seg = video_segment_at(url, g_vid_variant, g_vid_now_secs);
             continue;
+        }
+        if (video_decode_too_slow() && g_vid_variant >= 0) {
+            /* the decoder cannot keep up with this quality: go to the next lighter one, from the same place */
+            const long cur = g_qbps[g_vid_variant];
+            int best = -1;
+            long best_bps = 0;
+            for (int k = 0; k < g_qcount; k++) {
+                if (g_qbps[k] > 0 && g_qbps[k] < cur && g_qbps[k] > best_bps) { best = k; best_bps = g_qbps[k]; }
+            }
+            if (best >= 0) {
+                g_vid_variant = best;
+                g_vid_start_seg = video_segment_at(url, g_vid_variant, g_vid_now_secs);
+                g_vid_overlay_until = vid_wall() + 4.0;
+                continue;
+            }
         }
         break;
     }
@@ -3134,6 +3183,29 @@ static void draw_tiles_text(const Browser *b)
         }
 }
 
+/* the details card of the SIML.ZIP look: icon, kind, size, name, and where an extraction goes */
+static void draw_siml_card(const Browser *b)
+{
+    if (!g_siml || b->count == 0 || b->cursor < 0 || b->cursor >= b->count) return;
+    const FoEntry *e = &b->list[b->cursor];
+    const int x = 780, y = 140, w = 460, h = 500;
+    char size[32];
+    human_size(size, sizeof size, e->size);
+    ui_fill((float)x, (float)y, (float)w, (float)h, 24.0f, 0x40141A26);
+    ui_ring((float)x, (float)y, (float)w, (float)h, 24.0f, 1.5f, 0x38FFFFFF);
+    ui_flush();
+    ui_icon(e->is_dir ? ICON_FOLDER : ICON_FILE, (float)(x + 24), (float)(y + 26), 64.0f,
+            e->is_dir ? FOLDER_COLORS[g_folder_color] : 0xFFDCE1EA);
+    ui_flush();
+    put(x + 110, y + 40, 0xFF30D158, "%s", e->is_dir ? "Folder" : "File");
+    put(x + 110, y + 70, COL_DIM, "%s", e->is_dir ? "" : size);
+    put(x + 24, y + 140, COL_TEXT, "%.34s", e->name);
+    ui_fill((float)(x + 18), (float)(y + 360), (float)(w - 36), (float)100, 16.0f, 0x40141A26);
+    ui_flush();
+    put(x + 36, y + 380, COL_DIM, "%s", "Extracts to a new folder:");
+    put(x + 36, y + 410, COL_TEXT, "%.30s", e->name);
+}
+
 static void draw_frame_modern(void)
 {
     ui_fill(0, 0, 1280, 720, 0, 0xFF000000);   /* clear: nothing from the last frame stays */
@@ -3157,13 +3229,14 @@ static void draw_frame_modern(void)
         return;
     }
     const Browser *b = &g_b;
+    const int w_list = g_siml ? 700 : MLIST_W;
 
     /* ---- shapes under the first text: wallpaper, divider, the list's pills and icons, the help bar */
     if (ui_has_background())
         ui_background();
     else
         ui_wallpaper();
-    ui_fill(MLIST_X, 124, MLIST_W, 1, 0, 0x26FFFFFF);
+    ui_fill(MLIST_X, 124, w_list, 1, 0, 0x26FFFFFF);
     if (g_view_grid)
         draw_tiles_modern(b);
     for (int row = 0; row < (g_view_grid ? 0 : g_list_rows); row++) {
@@ -3174,9 +3247,9 @@ static void draw_frame_modern(void)
         float y = (float)(MLIST_Y + row * MROW_H);
         const float ph = (float)(MROW_H - 4);
         if (b->marked[i])
-            ui_fill(MLIST_X - 8, y, MLIST_W + 16, ph, MPILL_R, 0x4030D158);
+            ui_fill(MLIST_X - 8, y, w_list + 16, ph, MPILL_R, 0x4030D158);
         if (i == b->cursor)
-            selection_pill(MLIST_X - 8, y, MLIST_W + 16, ph, MPILL_R);
+            selection_pill(MLIST_X - 8, y, w_list + 16, ph, MPILL_R);
         int icon = b->marked[i] ? ICON_ALL : (e->is_dir ? ICON_FOLDER : ICON_FILE);
         uint32_t color = b->marked[i] ? 0xFF30D158 : (e->is_dir ? FOLDER_COLORS[g_folder_color] : 0xFFDCE1EA);
         const float isz = (float)ICON_PX[g_icon_size];
@@ -3187,22 +3260,23 @@ static void draw_frame_modern(void)
         else
             ui_icon(icon, MLIST_X + 6, y + (ph - isz) / 2.0f, isz, color);
     }
-    ui_fill(MLIST_X, 650, MLIST_W, 46, 23, 0x40141A26);
-    ui_ring(MLIST_X, 650, MLIST_W, 46, 23, 1.5f, 0x38FFFFFF);
+    ui_fill(MLIST_X, 650, w_list, 46, 23, 0x40141A26);
+    ui_ring(MLIST_X, 650, w_list, 46, 23, 1.5f, 0x38FFFFFF);
     ui_flush();
 
     /* ---- the text over them */
     text_at(MLIST_X, 34, 2, COL_TEXT, T(S_TITLE));
     if (g_card_frames <= 0)
-        put(MLIST_X + MLIST_W - 240, 48, COL_DIM, "%s", T(S_DEV));
+        put(MLIST_X + w_list - 240, 48, COL_DIM, "%s", T(S_DEV));
     put(MLIST_X + 2, 92, COL_DIM, "%s", b->path[0] ? b->path : T(S_DRIVES));
     int m = marked_count(b);
     if (m)
-        put(MLIST_X + MLIST_W - 360, 92, COL_MARK, T(S_MARKED), m);
+        put(MLIST_X + w_list - 360, 92, COL_MARK, T(S_MARKED), m);
     if (b->count > g_list_rows)
-        put(MLIST_X + MLIST_W - 120, 92, COL_DIM, "%d / %d", b->cursor + 1, b->count);
+        put(MLIST_X + w_list - 120, 92, COL_DIM, "%d / %d", b->cursor + 1, b->count);
     if (b->count == 0)
         put(MLIST_X + 40, MLIST_Y + 6, COL_DIM, "%s", T(S_EMPTY));
+    draw_siml_card(b);
     if (g_view_grid)
         draw_tiles_text(b);
     for (int row = 0; row < (g_view_grid ? 0 : g_list_rows); row++) {
@@ -3218,7 +3292,7 @@ static void draw_frame_modern(void)
         if (b->path[0] && !e->is_dir) {
             char size[32];
             human_size(size, sizeof size, e->size);
-            put(MLIST_X + MLIST_W - 130, y, color, "%12s", size);
+            put(MLIST_X + w_list - 130, y, color, "%12s", size);
         }
     }
     if (g_status_frames > 0) {

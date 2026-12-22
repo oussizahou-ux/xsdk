@@ -18,6 +18,9 @@ set(CORE_SOURCES
     crypto.c
     player.c
     stream_audio.c
+    iso9660.c
+    tar_x.c
+    gzip_x.c
     music.c
     wallpaper.c
     png.c

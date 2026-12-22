@@ -62,6 +62,8 @@ void zc_rewind(zc_archive *a);
 int zc_next(zc_archive *a, zc_entry *e);
 /* Decompress one entry into the sink; verifies size and CRC-32. */
 int zc_extract(zc_archive *a, const zc_entry *e, zc_sink sink, void *sink_ctx);
+/* decodes a raw deflate stream (gzip data): see zipcore.c */
+int zc_inflate_raw(const zc_source *src, uint64_t offset, uint32_t comp_size, uint32_t uncomp_size, zc_sink sink, void *sink_ctx);
 /* Same, for a protected entry (ZipCrypto); password is a NUL-terminated string, NULL for none. */
 int zc_extract_pw(zc_archive *a, const zc_entry *e, zc_sink sink, void *sink_ctx, const char *password);
 /* 1 if the entry name is a safe relative path (no "..", no leading slash, no drive). */

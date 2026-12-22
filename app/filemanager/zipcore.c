@@ -629,3 +629,33 @@ int zc_extract_pw(zc_archive *a, const zc_entry *e, zc_sink sink, void *sink_ctx
     free(s.win);
     return rc;
 }
+
+/* Raw deflate: decodes a deflate stream that is not inside a ZIP (used for gzip). `offset` is where the
+ * compressed bytes start, `comp_size` how many there are, `uncomp_size` the expected output size. */
+int zc_inflate_raw(const zc_source *src, uint64_t offset, uint32_t comp_size, uint32_t uncomp_size,
+                   zc_sink sink, void *sink_ctx)
+{
+    crc_init();
+    zc_archive a;
+    memset(&a, 0, sizeof a);
+    a.src = *src;
+    istate s;
+    memset(&s, 0, sizeof s);
+    s.a = &a;
+    s.in_off = offset;
+    s.in_remaining = comp_size;
+    s.limit = uncomp_size;
+    s.sink = sink;
+    s.sink_ctx = sink_ctx;
+    s.in_buf = (uint8_t *)malloc(INBUF);
+    s.win = (uint8_t *)malloc(WSIZE);
+    if (!s.in_buf || !s.win) {
+        free(s.in_buf);
+        free(s.win);
+        return ZC_ERR_NOMEM;
+    }
+    const int rc = inflate_entry(&s);
+    free(s.in_buf);
+    free(s.win);
+    return rc == 0 ? ZC_OK : rc;
+}
