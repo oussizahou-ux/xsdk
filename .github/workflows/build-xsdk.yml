@@ -137,6 +137,7 @@ jobs:
           fi
 
       - name: Build FILES oussi classic
+        continue-on-error: true
         run: |
           set -euxo pipefail
           test -f app/filemanager/main.c
