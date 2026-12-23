@@ -3061,7 +3061,7 @@ static void draw_music_modern(void)
             const int ad = off < 0 ? -off : off;
             const float size = off == 0 ? 250.0f : (ad == 1 ? 200.0f : 160.0f);
             const float cx = 640.0f + (float)off * 190.0f;
-            const float x = cx - size / 2.0f, y = 275.0f - size / 2.0f;
+            const float x = cx - size / 2.0f, y = 350.0f - size / 2.0f;
             const uint32_t a = off == 0 ? 0xFFu : (ad == 1 ? 0xB0u : 0x60u);
             ui_fill(x - 8.0f, y - 8.0f, size + 16.0f, size + 16.0f, 30.0f, (a << 24) | 0x101828);
             ui_ring(x - 8.0f, y - 8.0f, size + 16.0f, size + 16.0f, 30.0f, 1.5f, (a << 24) | 0xFFFFFF);
@@ -3073,13 +3073,13 @@ static void draw_music_modern(void)
         const char *name = g_mus_names[g_mus_cursor];
         uint32_t tw, th;
         xsdk_text_measure(name, 1, &tw, &th);
-        text_at((1280 - (int)tw) / 2, 430, 1, COL_TEXT, name);
+        text_at((1280 - (int)tw) / 2, 490, 1, COL_TEXT, name);
         uint32_t aw, ah;
         xsdk_text_measure("FILES oussi", 1, &aw, &ah);
-        text_at((1280 - (int)aw) / 2, 456, 1, COL_DIM, "FILES oussi");
+        text_at((1280 - (int)aw) / 2, 516, 1, COL_DIM, "FILES oussi");
     }
     /* the glass bar: the cover, the song, the wave, the time, and the progress line on top */
-    const float px = 150.0f, py = 500.0f, pw = 980.0f, ph = 88.0f;
+    const float px = 150.0f, py = 64.0f, pw = 980.0f, ph = 88.0f;   /* the bar: top centre, as in the design */
     ui_fill(px, py, pw, ph, 44.0f, 0x66202A3C);
     ui_ring(px, py, pw, ph, 44.0f, 1.5f, 0x44FFFFFF);
     ui_flush();
@@ -3452,8 +3452,42 @@ static void draw_intro(void)
     text_at((SCREEN_W - (int)w) / 2, 420, 1, COL_DIM, T(S_DEV));
 }
 
+/* the now-playing bar of the glass look: top centre, the cover, the song, the wave, the time, the progress on top */
+static void draw_now_bar_modern(void)
+{
+    const PlayerInfo inf = player_info();
+    const uint32_t pos = player_position_seconds();
+    const float px = 290.0f, py = 16.0f, pw = 700.0f, ph = 56.0f;
+    const uint32_t accent = 0xFF000000 | ACCENTS[g_accent];
+    ui_fill(px, py, pw, ph, 28.0f, 0x66202A3C);
+    ui_ring(px, py, pw, ph, 28.0f, 1.2f, 0x44FFFFFF);
+    ui_flush();
+    float frac = inf.seconds ? (float)pos / (float)inf.seconds : 0.0f;
+    if (frac > 1.0f) frac = 1.0f;
+    ui_fill(px + 24.0f, py + 3.0f, pw - 48.0f, 3.0f, 1.5f, 0x33FFFFFF);
+    ui_fill(px + 24.0f, py + 3.0f, (pw - 48.0f) * frac, 3.0f, 1.5f, accent);
+    ui_flush();
+    const int c = cover_index_of(&inf);
+    ui_cover(c >= 0 ? c : 0, px + 10.0f, py + 8.0f, 40.0f, 8.0f, 1.0f);
+    ui_flush();
+    text_at((int)px + 60, (int)py + 10, 1, COL_TEXT, inf.title);
+    put((int)px + 60, (int)py + 32, COL_DIM, "%s", inf.artist);
+    for (int k = 0; k < 4; k++) {
+        const float h = player_paused() ? 8.0f : (float)(8 + ((pos * 5u + (unsigned)k * 11u) % 14u));
+        ui_fill(px + 380.0f + (float)k * 8.0f, py + 28.0f - h / 2.0f, 3.0f, h, 1.5f, accent);
+    }
+    ui_flush();
+    put((int)px + 520, (int)py + 20, COL_DIM, "%u:%02u / %u:%02u",
+        (unsigned)(pos / 60), (unsigned)(pos % 60), (unsigned)(inf.seconds / 60), (unsigned)(inf.seconds % 60));
+    ui_flush();
+}
+
 static void draw_now_playing(int x, int y)
 {
+    if (g_modern) {
+        draw_now_bar_modern();
+        return;
+    }
     if (!player_active() || (g_modern && g_card_frames > 0) || g_mode == MODE_PICK_WALL || g_mode == MODE_SETTINGS)
         return;
     const PlayerInfo inf = player_info();
