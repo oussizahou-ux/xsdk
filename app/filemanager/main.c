@@ -3066,7 +3066,7 @@ static void draw_music_modern(void)
             ui_fill(x - 8.0f, y - 8.0f, size + 16.0f, size + 16.0f, 30.0f, (a << 24) | 0x101828);
             ui_ring(x - 8.0f, y - 8.0f, size + 16.0f, size + 16.0f, 30.0f, 1.5f, (a << 24) | 0xFFFFFF);
             ui_flush();
-            const int idx = (j == playing && playing_cover >= 0) ? playing_cover : (j % COVER_COUNT);
+            const int idx = (j == playing && playing_cover >= 0) ? playing_cover : (j % ui_cover_count());
             ui_cover(idx, x, y, size, 24.0f, (float)a / 255.0f);
             ui_flush();
         }
@@ -3088,7 +3088,7 @@ static void draw_music_modern(void)
     ui_fill(px + 40.0f, py + 78.0f, pw - 80.0f, 4.0f, 2.0f, 0x33FFFFFF);
     ui_fill(px + 40.0f, py + 78.0f, (pw - 80.0f) * frac, 4.0f, 2.0f, accent);
     ui_flush();
-    const int thumb = (player_active() && playing_cover >= 0) ? playing_cover : (g_mus_cursor % COVER_COUNT);
+    const int thumb = (player_active() && playing_cover >= 0) ? playing_cover : (g_mus_cursor % ui_cover_count());
     ui_cover(thumb, px + 16.0f, py + 16.0f, 56.0f, 12.0f, 1.0f);
     ui_flush();
     const char *now = player_active() ? inf.title : (count ? g_mus_names[g_mus_cursor] : "-");
