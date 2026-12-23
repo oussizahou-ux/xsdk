@@ -1097,6 +1097,9 @@ static void clamp_cursor(Browser *b)
 
 /* ------------------------------------------------------------ password keyboard */
 
+/* the menus' colours (Settings: Menu colour): the panel, and the lighter glow toward the right */
+static const uint32_t MENU_BASE[5] = { 0xD8163C8C, 0xD8101820, 0xD82C1A5C, 0xD80F3D2A, 0xD85A2412 };
+static const uint32_t MENU_GLOW[5] = { 0x6032A6F0, 0x40485C78, 0x609650F0, 0x6050D090, 0x60FF9448 };
 /* blue, green, purple, orange: the accent colours (Settings) */
 static const uint32_t ACCENTS[4] = { 0x0A84FF, 0x30D158, 0xBF5AF2, 0xFF9F0A };
 /* the keyboard rows, in the iPad QWERTY order: digits, then the letters, then the last row with symbols */
@@ -1670,7 +1673,8 @@ static void kb_submit(void)
 static void kb_round_key(int cx, int cy, char ch, int selected)
 {
     const float d = 36.0f;
-    const uint32_t fill = selected ? (0xFF000000 | ACCENTS[g_accent]) : 0x40FFFFFF;
+    const uint32_t glow = MENU_GLOW[g_menu_theme] & 0x00FFFFFF;
+    const uint32_t fill = selected ? (0xFF000000 | glow) : (0x40000000 | glow);
     ui_fill((float)cx - d / 2.0f, (float)cy - d / 2.0f, d, d, d / 2.0f, fill);
     ui_flush();
     char s[2] = { ch, 0 };
@@ -2634,7 +2638,9 @@ static void update(const Pad *p0)
     const Pad *p = &q;
     if (g_card_frames > 0 && p0->pressed)
         g_card_frames = CARD_FRAMES;                       /* any press keeps the card up */
-    if (p0->pressed & PAD_START) {                         /* Start: the music screen (glass), or the card */
+    /* the music screen: RT + LT + Start together (Start alone does not open it, in the glass look) */
+    const int music_combo = (p0->down & (PAD_LT | PAD_RT)) == (PAD_LT | PAD_RT) && (p0->pressed & PAD_START);
+    if (g_modern ? music_combo : (p0->pressed & PAD_START)) {
 #ifndef UI_CLASSIC
         if (g_modern) {
             if (g_mode == MODE_MUSIC) g_mode = MODE_BROWSE;
@@ -2999,8 +3005,6 @@ static void draw_intro_modern(void)
 static void draw_now_playing(int x, int y);
 
 /* The menus' colours: the panel, the lighter glow toward the right. Chosen in the settings. */
-static const uint32_t MENU_BASE[5] = { 0xD8163C8C, 0xD8101820, 0xD82C1A5C, 0xD80F3D2A, 0xD85A2412 };
-static const uint32_t MENU_GLOW[5] = { 0x6032A6F0, 0x40485C78, 0x609650F0, 0x6050D090, 0x60FF9448 };
 
 /* The menu's glass: a coloured panel, lighter toward the right, a soft shadow, a bright top edge,
  * and the small round button above its left corner with three dots. Every menu uses it. */
@@ -3036,40 +3040,77 @@ static int cover_index_of(const PlayerInfo *inf)
 /* The music screen: the cover big on the left, the controls under it, the songs on the right. */
 static void draw_music_modern(void)
 {
+    /* the music screen: cards that turn (the chosen one in the middle), a glass bar with the song, and the
+     * controls. The covers are the app's own. Up/Down choose a song, A plays, LB/RB go back and forward. */
     ui_fill(0.0f, 0.0f, 1280.0f, 720.0f, 0.0f, 0xFF070B14);
+    ui_soft(340.0f, -60.0f, 600.0f, 420.0f, 300.0f, 220.0f, 0x40203C78);
+    ui_flush();
     const PlayerInfo inf = player_info();
     const uint32_t pos = player_position_seconds();
-    const int idx = player_active() ? cover_index_of(&inf) : -1;
-    ui_soft(40.0f, 70.0f, 520.0f, 520.0f, 260.0f, 240.0f, 0x60243C78);
-    ui_soft(132.0f, 134.0f, 276.0f, 276.0f, 28.0f, 30.0f, 0x66000000);
-    if (idx >= 0)
-        ui_cover(idx, 120.0f, 120.0f, 300.0f, 28.0f, 1.0f);
-    else
-        ui_fill(120.0f, 120.0f, 300.0f, 300.0f, 28.0f, 0xFF26324A);
-    const float bx = 470.0f, bw = 340.0f;
+    const int playing = player_index();
+    const int playing_cover = player_active() ? cover_index_of(&inf) : -1;
+    const uint32_t accent = 0xFF000000 | ACCENTS[g_accent];
+    uint32_t tw0, th0;
+    xsdk_text_measure("Music", 2, &tw0, &th0);
+    text_at((1280 - (int)tw0) / 2, 28, 2, COL_TITLE, "Music");
+    const int count = g_mus_count;
+    if (count > 0) {
+        /* five cards: the chosen one big in the middle, the others smaller and fainter to each side */
+        for (int off = 2; off >= -2; off--) {
+            const int j = ((g_mus_cursor + off) % count + count) % count;
+            const int ad = off < 0 ? -off : off;
+            const float size = off == 0 ? 250.0f : (ad == 1 ? 200.0f : 160.0f);
+            const float cx = 640.0f + (float)off * 190.0f;
+            const float x = cx - size / 2.0f, y = 275.0f - size / 2.0f;
+            const uint32_t a = off == 0 ? 0xFFu : (ad == 1 ? 0xB0u : 0x60u);
+            ui_fill(x - 8.0f, y - 8.0f, size + 16.0f, size + 16.0f, 30.0f, (a << 24) | 0x101828);
+            ui_ring(x - 8.0f, y - 8.0f, size + 16.0f, size + 16.0f, 30.0f, 1.5f, (a << 24) | 0xFFFFFF);
+            ui_flush();
+            const int idx = (j == playing && playing_cover >= 0) ? playing_cover : (j % COVER_COUNT);
+            ui_cover(idx, x, y, size, 24.0f, (float)a / 255.0f);
+            ui_flush();
+        }
+        const char *name = g_mus_names[g_mus_cursor];
+        uint32_t tw, th;
+        xsdk_text_measure(name, 1, &tw, &th);
+        text_at((1280 - (int)tw) / 2, 430, 1, COL_TEXT, name);
+        uint32_t aw, ah;
+        xsdk_text_measure("FILES oussi", 1, &aw, &ah);
+        text_at((1280 - (int)aw) / 2, 456, 1, COL_DIM, "FILES oussi");
+    }
+    /* the glass bar: the cover, the song, the wave, the time, and the progress line on top */
+    const float px = 150.0f, py = 500.0f, pw = 980.0f, ph = 88.0f;
+    ui_fill(px, py, pw, ph, 44.0f, 0x66202A3C);
+    ui_ring(px, py, pw, ph, 44.0f, 1.5f, 0x44FFFFFF);
+    ui_flush();
     float frac = (player_active() && inf.seconds) ? (float)pos / (float)inf.seconds : 0.0f;
     if (frac > 1.0f) frac = 1.0f;
-    ui_fill(bx, 300.0f, bw, 6.0f, 3.0f, 0x33FFFFFF);
-    ui_fill(bx, 300.0f, bw * frac, 6.0f, 3.0f, 0xFF1ED760);
-    ui_button(8, bx + 60.0f, 336.0f, 40.0f, 1.0f);
-    ui_button(1, bx + 130.0f, 326.0f, 56.0f, 1.0f);
-    ui_button(9, bx + 240.0f, 336.0f, 40.0f, 1.0f);
+    ui_fill(px + 40.0f, py + 78.0f, pw - 80.0f, 4.0f, 2.0f, 0x33FFFFFF);
+    ui_fill(px + 40.0f, py + 78.0f, (pw - 80.0f) * frac, 4.0f, 2.0f, accent);
     ui_flush();
-    text_at((int)bx, 200, 1, COL_TEXT, player_active() ? inf.title : "-");
-    put((int)bx, 226, COL_DIM, "%s", player_active() ? inf.artist : "");
-    put((int)bx, 380, COL_DIM, "%u:%02u / %u:%02u", (unsigned)(pos / 60), (unsigned)(pos % 60),
-        (unsigned)(inf.seconds / 60), (unsigned)(inf.seconds % 60));
-    /* the songs */
-    ui_fill(860.0f, 100.0f, 360.0f, 520.0f, 20.0f, 0x44101828);
-    const int playing = player_index();
-    for (int i = 0; i < g_mus_count && i < 22; i++) {
-        const float yy = 120.0f + (float)i * 26.0f;
-        if (i == g_mus_cursor)
-            selection_pill(866.0f, yy - 4.0f, 348.0f, 28.0f, 14.0f);
-        ui_flush();
-        text_at(878, (int)yy, 1, i == playing ? 0xFF1ED760 : COL_TEXT, g_mus_names[i]);
+    const int thumb = (player_active() && playing_cover >= 0) ? playing_cover : (g_mus_cursor % COVER_COUNT);
+    ui_cover(thumb, px + 16.0f, py + 16.0f, 56.0f, 12.0f, 1.0f);
+    ui_flush();
+    const char *now = player_active() ? inf.title : (count ? g_mus_names[g_mus_cursor] : "-");
+    text_at((int)px + 96, (int)py + 14, 1, COL_TEXT, now);
+    put((int)px + 96, (int)py + 42, COL_DIM, "%s", "FILES oussi");
+    /* the wave: five bars that move while a song plays */
+    for (int k = 0; k < 6; k++) {
+        const float h = (player_active() && !player_paused()) ? (float)(10 + ((pos * 7u + (unsigned)k * 13u) % 18u)) : 10.0f;
+        ui_fill(px + 620.0f + (float)k * 10.0f, py + 44.0f - h / 2.0f, 4.0f, h, 2.0f, accent);
     }
-    text_at(878, 580, 1, COL_DIM, "A play   X make folders   B back");
+    ui_flush();
+    put((int)px + 790, (int)py + 36, COL_DIM, "%u:%02u / %u:%02u", (unsigned)(pos / 60), (unsigned)(pos % 60),
+        (unsigned)(inf.seconds / 60), (unsigned)(inf.seconds % 60));
+    /* the controls: previous, play / pause (the big one), next */
+    ui_button(8, 470.0f, 620.0f, 44.0f, 1.0f);
+    ui_button(1, 608.0f, 600.0f, 64.0f, 1.0f);
+    ui_button(9, 696.0f, 620.0f, 44.0f, 1.0f);
+    ui_flush();
+    uint32_t hw, hh;
+    xsdk_text_measure("Up/Down choose   A play   LB/RB back and forward   B back", 1, &hw, &hh);
+    text_at((1280 - (int)hw) / 2, 690, 1, COL_DIM, "Up/Down choose   A play   LB/RB back and forward   B back");
+    ui_flush();
 }
 
 static void draw_card_modern(void)
