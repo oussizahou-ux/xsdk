@@ -1097,8 +1097,12 @@ static void clamp_cursor(Browser *b)
 
 /* ------------------------------------------------------------ password keyboard */
 
-static const char *const KB_ROWS[4] = { "1234567890", "abcdefghij", "klmnopqrst", "uvwxyz_-.@" };
+/* blue, green, purple, orange: the accent colours (Settings) */
+static const uint32_t ACCENTS[4] = { 0x0A84FF, 0x30D158, 0xBF5AF2, 0xFF9F0A };
+/* the keyboard rows, in the iPad QWERTY order: digits, then the letters, then the last row with symbols */
+static const char *const KB_ROWS[4] = { "1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm_-.@" };
 #define KB_COLS 10
+static int kb_row_len(int r) { return (int)strlen(KB_ROWS[r]); }
 static int g_kb_row, g_kb_col;
 static char g_pw[64];
 static char g_pw_archive[FO_PATH];        /* the protected archive */
@@ -1662,6 +1666,19 @@ static void kb_submit(void)
     start_job_or_error(JOB_UNZIP, items, 1, g_pw_dest);
 }
 
+/* one round key (the iPad look): translucent, or the accent colour when selected */
+static void kb_round_key(int cx, int cy, char ch, int selected)
+{
+    const float d = 44.0f;
+    const uint32_t fill = selected ? (0xFF000000 | ACCENTS[g_accent]) : 0x40FFFFFF;
+    ui_fill((float)cx - d / 2.0f, (float)cy - d / 2.0f, d, d, d / 2.0f, fill);
+    ui_flush();
+    char s[2] = { ch, 0 };
+    uint32_t tw, th;
+    xsdk_text_measure(s, 2, &tw, &th);
+    text_at(cx - (int)tw / 2, cy - (int)th / 2, 2, selected ? 0xFFFFFFFF : 0xFFE6ECF2, s);
+}
+
 static void draw_password_panel(void)
 {
     const int cols = 60;
@@ -1682,13 +1699,25 @@ static void draw_password_panel(void)
         masked[i] = '*';
     masked[n < 60 ? n : 60] = 0;
     put(x, p.y + 5 * CELL_H, COL_TEXT, "[ %-56s]", masked);
-    for (int r = 0; r < 4; r++) {
-        for (int c = 0; c < KB_COLS; c++) {
-            int kx = x + c * 4 * CELL_W, ky = p.y + (7 + r * 2) * CELL_H;
-            const int sel = r == g_kb_row && c == g_kb_col;
-            if (sel)
-                bar_at(kx, ky, COL_ACCENT, 3);
-            put(kx, ky, sel ? COL_TEXT : COL_DIM, " %c ", KB_ROWS[r][c]);
+    if (g_modern) {
+        /* the keys are round, centred under the masked text */
+        for (int r = 0; r < 4; r++) {
+            const int len = kb_row_len(r);
+            const int rowx = x + ((10 - len) * 48) / 2;
+            for (int c = 0; c < len; c++) {
+                const int cx = rowx + c * 48 + 22, cy = p.y + 6 * CELL_H + r * 52 + 22;
+                kb_round_key(cx, cy, KB_ROWS[r][c], r == g_kb_row && c == g_kb_col);
+            }
+        }
+    } else {
+        for (int r = 0; r < 4; r++) {
+            for (int c = 0; c < kb_row_len(r); c++) {
+                int kx = x + c * 4 * CELL_W, ky = p.y + (7 + r * 2) * CELL_H;
+                const int sel = r == g_kb_row && c == g_kb_col;
+                if (sel)
+                    bar_at(kx, ky, COL_ACCENT, 3);
+                put(kx, ky, sel ? COL_TEXT : COL_DIM, " %c ", KB_ROWS[r][c]);
+            }
         }
     }
     put(x, p.y + 14 * CELL_H, COL_DIM, "A type  B delete  Y OK  Back cancel");
@@ -1700,10 +1729,12 @@ static void update_password(const Pad *p)
         g_kb_row = g_kb_row > 0 ? g_kb_row - 1 : 3;
     if (p->pressed & PAD_DOWN)
         g_kb_row = g_kb_row < 3 ? g_kb_row + 1 : 0;
+    if (g_kb_col >= kb_row_len(g_kb_row))
+        g_kb_col = kb_row_len(g_kb_row) - 1;
     if (p->pressed & PAD_LEFT)
-        g_kb_col = g_kb_col > 0 ? g_kb_col - 1 : KB_COLS - 1;
+        g_kb_col = g_kb_col > 0 ? g_kb_col - 1 : kb_row_len(g_kb_row) - 1;
     if (p->pressed & PAD_RIGHT)
-        g_kb_col = g_kb_col < KB_COLS - 1 ? g_kb_col + 1 : 0;
+        g_kb_col = g_kb_col < kb_row_len(g_kb_row) - 1 ? g_kb_col + 1 : 0;
     if (p->pressed & PAD_A) {
         char ch = KB_ROWS[g_kb_row][g_kb_col];
         if (ch) kb_type(ch);
@@ -1978,7 +2009,8 @@ static uint32_t g_dl_col = 0xFFE8EDF5;
 static char g_hist[DL_HIST_MAX][512];
 static int g_hist_n, g_hist_loaded, g_hist_focus, g_hist_cur;
 static const char *const DL_KEYS[5] = { "1234567890", "abcdefghij", "klmnopqrst", "uvwxyz_-.@", ":/?=&%+#~" };
-static const char *const DL_SNIPS[5] = { "https://files.catbox.moe", "https://", "http://", ".com", "www." };
+#define DL_SNIP_N 7
+static const char *const DL_SNIPS[DL_SNIP_N] = { "https://files.catbox.moe", "https://", "http://", ".com", "www.", "COPY", "PASTE" };
 
 /* shared with the worker thread: the UI only writes the tail, the worker only moves the head */
 static char g_q[DL_QMAX][512];
@@ -1994,7 +2026,7 @@ static int g_dl_seen;
 
 static int dl_row_len(int r)
 {
-    return r == 0 ? 5 : (int)strlen(DL_KEYS[r - 1]);
+    return r == 0 ? DL_SNIP_N : (int)strlen(DL_KEYS[r - 1]);
 }
 
 static void dl_history_save(void)
@@ -2451,7 +2483,7 @@ static void draw_download_screen(void)
         put(100, 220, g_dl_last_ok ? COL_MARK : COL_ERR, "%s", g_dl_last_msg);
     /* the quick pieces, one row */
     int x = 100;
-    for (int c = 0; c < 5; c++) {
+    for (int c = 0; c < DL_SNIP_N; c++) {
         const int w = (int)strlen(DL_SNIPS[c]) * 9 + 20;
         if (g_dl_kr == 0 && c == g_dl_kc && !g_hist_focus) {
             selection_pill((float)x - 8.0f, 252.0f, (float)w, 32.0f, 10.0f);
@@ -2542,7 +2574,12 @@ static void download_update(const Pad *p)
     if (p->pressed & PAD_LEFT) { g_dl_kc = g_dl_kc > 0 ? g_dl_kc - 1 : dl_row_len(g_dl_kr) - 1; sfx(SFX_MOVE); }
     if (p->pressed & PAD_RIGHT) { g_dl_kc = g_dl_kc + 1 < dl_row_len(g_dl_kr) ? g_dl_kc + 1 : 0; sfx(SFX_MOVE); }
     if (p->pressed & PAD_A) {
-        if (g_dl_kr == 0) dl_insert(DL_SNIPS[g_dl_kc]);
+        if (g_dl_kr == 0 && g_dl_kc == 5) {                 /* COPY: the link goes to the clipboard */
+            snprintf(g_ed_clip, sizeof g_ed_clip, "%s", g_dl_url);
+            snprintf(g_dl_status, sizeof g_dl_status, "%s", "copied");
+        } else if (g_dl_kr == 0 && g_dl_kc == 6) {          /* PASTE: the clipboard goes in at the cursor */
+            dl_insert(g_ed_clip);
+        } else if (g_dl_kr == 0) dl_insert(DL_SNIPS[g_dl_kc]);
         else { char one[2] = { DL_KEYS[g_dl_kr - 1][g_dl_kc], 0 }; dl_insert(one); }
     }
     if (p->pressed & PAD_B) dl_backspace();
@@ -2905,7 +2942,6 @@ static void draw_busy(void)
 
 enum { MROW_H = 34, MLIST_Y = 140, MLIST_X = 60, MLIST_W = 1160, MPILL_R = 15 };
 
-static const uint32_t ACCENTS[4] = { 0x0A84FF, 0x30D158, 0xBF5AF2, 0xFF9F0A };   /* blue, green, purple, orange */
 static uint32_t accent_argb(uint32_t alpha) { return (alpha << 24) | ACCENTS[g_accent]; }
 #define C_PILL (accent_argb(0x4D))
 #define C_PILL_EDGE (accent_argb(0xFF))
@@ -3341,37 +3377,49 @@ static void draw_frame_modern(void)
     } else if (g_mode == MODE_SETTINGS) {
         draw_settings();
     } else if (g_mode == MODE_CONFIRM) {
+        /* the confirm card: a dark rounded panel, the question in the middle, and Apply / Cancel below */
         char msg[200];
         snprintf(msg, sizeof msg, T(S_CONFIRM), g_pending_delete);
         uint32_t tw, th;
         xsdk_text_measure(msg, 1, &tw, &th);
-        float w = (float)tw + 150.0f, x = (1280.0f - w) / 2.0f, y = 280;
-        glass_panel(x, y, w, 120, 26);
-        ui_icon(ICON_TRASH, x + 34, y + 44, 32, 0xFFFF6961);
+        const float w = 520.0f, h = 260.0f, x = (1280.0f - w) / 2.0f, y = (720.0f - h) / 2.0f;
+        ui_fill(x, y, w, h, 36.0f, 0xF0141A26);
+        ui_ring(x, y, w, h, 36.0f, 1.5f, 0x30FFFFFF);
         ui_flush();
-        text_at((int)x + 90, (int)y + 50, 1, COL_TEXT, msg);
+        text_at((int)(x + (w - (float)tw) / 2.0f), (int)y + 60, 1, COL_TEXT, msg);
+        /* Apply: the light pill (A); Cancel: the dark outlined pill (B) */
+        ui_fill(x + 40.0f, y + 170.0f, 190.0f, 56.0f, 28.0f, 0xFFD6DAE2);
+        ui_fill(x + 290.0f, y + 170.0f, 190.0f, 56.0f, 28.0f, 0x20FFFFFF);
+        ui_flush();
+        put((int)x + 92, (int)y + 186, 0xFF141A26, "%s", "Apply");
+        put((int)x + 336, (int)y + 186, COL_DIM, "%s", "Cancel");
     } else if (g_mode == MODE_BUSY) {
-        const float x = 260, y = 250, w = 760, h = 200;
-        glass_panel(x, y, w, h, 28);
+        /* the progress card: a folder icon, the title, the current file, and a light progress bar */
+        const float x = 380, y = 260, w = 520, h = 210;
+        ui_fill(x, y, w, h, 34.0f, 0xE6141A26);
+        ui_ring(x, y, w, h, 34.0f, 1.5f, 0x30FFFFFF);
+        ui_flush();
+        ui_icon(ICON_FOLDER, x + 30, y + 40, 72, 0xFF5E5CE6);
+        ui_flush();
         uint32_t done = __atomic_load_n(&g_job.fj.done_kb, __ATOMIC_RELAXED), total = g_job.fj.total_kb;
-        float track_w = w - 80.0f;
         float fraction = total ? (float)done / (float)total : 0.0f;
         if (fraction > 1.0f)
             fraction = 1.0f;
-        ui_fill(x + 40, y + 112, track_w, 14, 7, 0x33FFFFFF);
-        if (fraction > 0.0f) {
-            float fw = track_w * fraction;
-            if (fw < 14.0f)
-                fw = 14.0f;
-            ui_soft(x + 40, y + 112, fw, 14, 7, 18.0f, 0x6040A0FF);
-            ui_fill(x + 40, y + 112, fw, 14, 7, 0xFF0A84FF);
-        }
-        ui_flush();
         char cur[FO_NAME];
         fo_job_current(&g_job.fj, cur, sizeof cur);
-        put((int)x + 40, (int)y + 30, COL_TITLE, "%s", T(S_WORKING));
-        put((int)x + 40, (int)y + 66, COL_TEXT, "%.64s", cur);
-        put((int)x + 40, (int)y + 146, COL_DIM, "%u %s   %s", (unsigned)g_job.fj.files_done, T(S_FILES), T(S_CANCEL_HINT));
+        put((int)x + 140, (int)y + 40, COL_TEXT, "%s", T(S_WORKING));
+        put((int)x + 140, (int)y + 74, COL_DIM, "%.34s", cur);
+        put((int)x + 140, (int)y + 100, COL_DIM, "%u %s", (unsigned)g_job.fj.files_done, T(S_FILES));
+        const float track_x = x + 30, track_y = y + 150, track_w = w - 60.0f;
+        ui_fill(track_x, track_y, track_w, 12, 6, 0x33FFFFFF);
+        if (fraction > 0.0f) {
+            float fw = track_w * fraction;
+            if (fw < 12.0f)
+                fw = 12.0f;
+            ui_fill(track_x, track_y, fw, 12, 6, 0xFFE6E9F0);
+        }
+        ui_flush();
+        put((int)x + 30, (int)y + 176, COL_DIM, "%s", T(S_CANCEL_HINT));
     }
     ui_flush();
 }
