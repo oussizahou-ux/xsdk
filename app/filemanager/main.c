@@ -895,7 +895,7 @@ static Mode g_mode = MODE_BROWSE;
 static int g_menu_cursor;
 static bool g_quit;
 static int g_pending_delete;
-enum { INTRO_FRAMES = 210, INTRO_RING_FRAMES = 180 };  /* the picture: 3.5 s at 60 fps; the glowing ring before it: 3 s */
+enum { INTRO_FRAMES = 1000000, INTRO_RING_FRAMES = 0 };  /* the picture stays until Start is pressed (no timer); no ring */
 #ifndef UI_CLASSIC
 static int g_intro_frames = INTRO_FRAMES + INTRO_RING_FRAMES;   /* the ring first, then the picture */
 #else
@@ -1669,7 +1669,7 @@ static void kb_submit(void)
 /* one round key (the iPad look): translucent, or the accent colour when selected */
 static void kb_round_key(int cx, int cy, char ch, int selected)
 {
-    const float d = 44.0f;
+    const float d = 36.0f;
     const uint32_t fill = selected ? (0xFF000000 | ACCENTS[g_accent]) : 0x40FFFFFF;
     ui_fill((float)cx - d / 2.0f, (float)cy - d / 2.0f, d, d, d / 2.0f, fill);
     ui_flush();
@@ -1703,9 +1703,9 @@ static void draw_password_panel(void)
         /* the keys are round, centred under the masked text */
         for (int r = 0; r < 4; r++) {
             const int len = kb_row_len(r);
-            const int rowx = x + ((10 - len) * 48) / 2;
+            const int rowx = x + ((10 - len) * 42) / 2;
             for (int c = 0; c < len; c++) {
-                const int cx = rowx + c * 48 + 22, cy = p.y + 6 * CELL_H + r * 52 + 22;
+                const int cx = rowx + c * 42 + 21, cy = p.y + 6 * CELL_H + r * 42 + 18;
                 kb_round_key(cx, cy, KB_ROWS[r][c], r == g_kb_row && c == g_kb_col);
             }
         }
@@ -1720,7 +1720,7 @@ static void draw_password_panel(void)
             }
         }
     }
-    put(x, p.y + 14 * CELL_H, COL_DIM, "A type  B delete  Y OK  Back cancel");
+    put(x, p.y + 15 * CELL_H, COL_DIM, "A type  B delete  Y OK  Back cancel");
 }
 
 static void update_password(const Pad *p)
@@ -2658,8 +2658,8 @@ static void update(const Pad *p0)
         if (p->lt_pressed) player_prev();
         if (player_track_ended()) next_or_loop();          /* the song is over: the next one, back to the first after the last */
     }
-    if (g_intro_frames > 0) {                      /* the opening screen: Start or A skips it */
-        if (p->pressed & (PAD_START | PAD_A))
+    if (g_intro_frames > 0) {                      /* the opening screen: only Start goes on, into the app */
+        if (p->pressed & PAD_START)
             g_intro_frames = 0;
         return;
     }
@@ -2980,46 +2980,19 @@ static const float RING_COS[48] = { 1.000000f, 0.991445f, 0.965926f, 0.923880f, 
 static const float RING_SIN[48] = { 0.000000f, 0.130526f, 0.258819f, 0.382683f, 0.500000f, 0.608761f, 0.707107f, 0.793353f, 0.866025f, 0.923880f, 0.965926f, 0.991445f, 1.000000f, 0.991445f, 0.965926f, 0.923880f, 0.866025f, 0.793353f, 0.707107f, 0.608761f, 0.500000f, 0.382683f, 0.258819f, 0.130526f, 0.000000f, -0.130526f, -0.258819f, -0.382683f, -0.500000f, -0.608761f, -0.707107f, -0.793353f, -0.866025f, -0.923880f, -0.965926f, -0.991445f, -1.000000f, -0.991445f, -0.965926f, -0.923880f, -0.866025f, -0.793353f, -0.707107f, -0.608761f, -0.500000f, -0.382683f, -0.258819f, -0.130526f };
 
 /* the opening ring: a glowing arc that turns, the word Hi in the middle, and a Skip button */
-static void draw_intro_ring(int t)
-{
-    ui_fill(0, 0, 1280, 720, 0, 0xFF0F0A36);
-    const float cx = 640.0f, cy = 300.0f, r = 110.0f;
-    for (int i = 0; i < 48; i++) {
-        const int k = (i + t * 2) % 48;                             /* the arc turns: the points move round */
-        const float fade = (float)i / 48.0f;                       /* the arc is brightest at its head */
-        const uint32_t alpha = (uint32_t)(40.0f + 180.0f * fade) & 0xFF;
-        const uint32_t col = (alpha << 24) | 0x3DA5FF;
-        ui_soft(cx + r * RING_COS[k] - 9.0f, cy + r * RING_SIN[k] - 9.0f, 18.0f, 18.0f, 9.0f, 6.0f, col);
-    }
-    ui_flush();
-    text_at(606, 270, 2, 0xFFC8D0FF, "Hi");
-    /* the Skip button: an arrow circle, then the pill, as glass */
-    ui_fill(880.0f, 600.0f, 64.0f, 64.0f, 32.0f, 0x30FFFFFF);
-    ui_ring(880.0f, 600.0f, 64.0f, 64.0f, 32.0f, 1.5f, 0x90FFFFFF);
-    ui_fill(960.0f, 600.0f, 200.0f, 64.0f, 32.0f, 0x30FFFFFF);
-    ui_ring(960.0f, 600.0f, 200.0f, 64.0f, 32.0f, 1.5f, 0x90FFFFFF);
-    ui_flush();
-    text_at(904, 618, 2, 0xFFE8EEF8, ">");
-    text_at(1028, 618, 2, 0xFFE8EEF8, "Skip");
-    text_at(960, 690, 1, 0xFF8FA0C0, "Start or A skips");
-}
-
 static void draw_intro_modern(void)
 {
-    const int elapsed_all = (INTRO_FRAMES + INTRO_RING_FRAMES) - g_intro_frames;
-    if (elapsed_all < INTRO_RING_FRAMES) {
-        draw_intro_ring(elapsed_all);
-        return;
-    }
-    ui_fill(0, 0, 1280, 720, 0, 0xFF000000);
-    const int elapsed = elapsed_all - INTRO_RING_FRAMES;
-    float a_in = (float)elapsed / 30.0f, a_out = (float)g_intro_frames / 30.0f;
-    float alpha = a_in < a_out ? a_in : a_out;
+    const int elapsed = (INTRO_FRAMES + INTRO_RING_FRAMES) - g_intro_frames;
+    float alpha = (float)elapsed / 30.0f;          /* the picture fades in over half a second */
     if (alpha > 1.0f)
         alpha = 1.0f;
-    if (alpha < 0.0f)
-        alpha = 0.0f;
+    ui_fill(0, 0, 1280, 720, 0, 0xFF000000);
     ui_poster(alpha);
+    ui_flush();
+    /* the small hint at the bottom: Start is the only way on */
+    uint32_t tw, th;
+    xsdk_text_measure("Skip: press Start", 1, &tw, &th);
+    text_at((1280 - (int)tw) / 2, 668, 1, 0xFFB8C4D8, "Skip: press Start");
     ui_flush();
 }
 
@@ -3380,6 +3353,8 @@ static void draw_frame_modern(void)
         /* the confirm card: a dark rounded panel, the question in the middle, and Apply / Cancel below */
         char msg[200];
         snprintf(msg, sizeof msg, T(S_CONFIRM), g_pending_delete);
+        char *q = strchr(msg, '?');
+        if (q) q[1] = 0;                      /* the question only: the buttons say what A and B do */
         uint32_t tw, th;
         xsdk_text_measure(msg, 1, &tw, &th);
         const float w = 520.0f, h = 260.0f, x = (1280.0f - w) / 2.0f, y = (720.0f - h) / 2.0f;
@@ -3391,8 +3366,8 @@ static void draw_frame_modern(void)
         ui_fill(x + 40.0f, y + 170.0f, 190.0f, 56.0f, 28.0f, 0xFFD6DAE2);
         ui_fill(x + 290.0f, y + 170.0f, 190.0f, 56.0f, 28.0f, 0x20FFFFFF);
         ui_flush();
-        put((int)x + 92, (int)y + 186, 0xFF141A26, "%s", "Apply");
-        put((int)x + 336, (int)y + 186, COL_DIM, "%s", "Cancel");
+        put((int)x + 262, (int)y + 186, 0xFF141A26, "%s", "Ey");
+        put((int)x + 410, (int)y + 186, COL_DIM, "%s", "La");
     } else if (g_mode == MODE_BUSY) {
         /* the progress card: a folder icon, the title, the current file, and a light progress bar */
         const float x = 380, y = 260, w = 520, h = 210;
