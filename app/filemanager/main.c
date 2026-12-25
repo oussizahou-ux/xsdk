@@ -2683,7 +2683,7 @@ static void update(const Pad *p0)
             else g_card_frames = CARD_FRAMES;
         }
     }
-    if (g_card_frames > 0) {                               /* the card takes these buttons */
+    if (g_card_frames > 0 && !g_modern) {                  /* the card takes these buttons (classic look) */
         if (p0->pressed & PAD_LEFT) player_prev();
         if (p0->pressed & PAD_RIGHT) next_or_loop();
         if (p0->pressed & PAD_A) player_toggle_pause();
@@ -3151,6 +3151,7 @@ static void draw_music_modern(void)
 
 static void draw_card_modern(void)
 {
+    return;   /* the old white card is retired: the bar at the top is the only now-playing view */
     if (g_card_frames <= 0 || !player_active())
         return;
     const PlayerInfo inf = player_info();
@@ -3706,7 +3707,7 @@ int main(void)
             snprintf(g_music_dir, sizeof g_music_dir, "%s", mdir);
             make_song_folders();
             xsdk_log_write("files: music from %s (%d songs)", mdir, player_count());
-            g_card_frames = CARD_FRAMES;
+            if (!g_modern) g_card_frames = CARD_FRAMES;
         }
     }
     sfx(SFX_INTRO);
