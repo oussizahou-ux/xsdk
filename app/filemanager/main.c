@@ -49,6 +49,7 @@
 #endif
 #ifndef UI_CLASSIC
 #include "ui2d.h"
+#include "userfont.h"
 #endif
 
 /* ------------------------------------------------------------ buttons (XInput layout) */
@@ -133,7 +134,33 @@ static int g_lang = LANG_EN;
 static bool g_sound_on = true;
 static int g_icon_size = 1;                   /* 0 small, 1 normal, 2 large */
 static int g_accent = 0;                      /* 0 blue, 1 green, 2 purple, 3 orange */
-static int g_font = 0;                        /* 0 built-in, 1 sans, 2 mono, 3 serif */
+static int g_font = 0;                        /* 0 built-in, 1 sans, 2 mono, 3 serif, 4 the font file from the drive */
+/* the font from the drive: hdd:/FLO/fonts/font.otf (or font.ttf). Its atlas is built once at start. */
+static UserFontAtlas g_uf;
+static int g_uf_loaded = 0;
+static char g_uf_name[64] = "Font file";
+static void user_font_load(void)
+{
+    static const char *const paths[2] = { "hdd:/FLO/fonts/font.otf", "hdd:/FLO/fonts/font.ttf" };
+    for (int i = 0; i < 2; i++) {
+        FILE *f = fopen(paths[i], "rb");
+        if (!f) continue;
+        fseek(f, 0, SEEK_END);
+        const long n = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        uint8_t *buf = n > 0 ? malloc((size_t)n) : NULL;
+        if (buf && fread(buf, 1, (size_t)n, f) == (size_t)n && userfont_build(buf, (unsigned long)n, &g_uf) == 0) {
+            if (ui_user_font_set(&g_uf)) {
+                g_uf_loaded = 1;
+                snprintf(g_uf_name, sizeof g_uf_name, "%s", i == 0 ? "font.otf" : "font.ttf");
+            }
+            userfont_free(&g_uf);
+        }
+        free(buf);
+        fclose(f);
+        if (g_uf_loaded) return;
+    }
+}
 static int g_bg = 0;                          /* the default background: 0..3 */
 static const int ICON_PX[3] = { 20, 24, 32 };
 static int g_set_cursor;
@@ -209,7 +236,11 @@ static void text_at(int x, int y, int scale, uint32_t argb, const char *s)
             return;
         }
     }
-    if (g_modern && scale == 1 && g_font > 0) {
+    if (g_modern && scale == 1 && g_font == 4 && ui_user_font_ready()) {
+        ui_user_text((float)x, (float)y, argb, s);
+        return;
+    }
+    if (g_modern && scale == 1 && g_font > 0 && g_font < 4) {
         ui_text(g_font - 1, (float)x, (float)y, argb, s);
         return;
     }
@@ -487,7 +518,7 @@ static void config_load(void)
         if (fcolor >= 0 && fcolor < 5) g_folder_color = fcolor;
     }
     if (got >= 6) {
-        if (font >= 0 && font < 4) g_font = font;
+        if (font >= 0 && font <= 4) g_font = font;
         if (bg >= 0 && bg < 4) g_bg = bg;
     }
     if (got >= 2) {
@@ -1291,10 +1322,10 @@ static const char *settings_label(int item, char *buf, size_t cap)
         static const char *const fonts[4] = { "Pixel", "Sans", "Mono", "Serif" };
         if (g_lang == LANG_AR) {
             static const char *const font_ar[4] = { "الخط: Pixel", "الخط: Sans", "الخط: Mono", "الخط: Serif" };
-            snprintf(buf, cap, "%s", font_ar[g_font]);
+            snprintf(buf, cap, "%s", g_font == 4 ? g_uf_name : font_ar[g_font]);
             break;
         }
-        snprintf(buf, cap, "%s: %s", g_lang == LANG_ES ? "Fuente" : g_lang == LANG_TN ? "Lkhat" : "Font", fonts[g_font]);
+        snprintf(buf, cap, "%s: %s", g_lang == LANG_ES ? "Fuente" : g_lang == LANG_TN ? "Lkhat" : "Font", g_font == 4 ? g_uf_name : fonts[g_font]);
         break;
     }
     case SET_BG: {
@@ -1308,7 +1339,7 @@ static const char *settings_label(int item, char *buf, size_t cap)
         break;
     }
     case SET_FOLDER: snprintf(buf, cap, "Folder style: %s", g_folder_style == 2 ? "Mine" : g_folder_style ? "FLO" : "Default"); break;
-    case SET_VIEW: snprintf(buf, cap, "View: %s", g_view_grid ? "Tiles" : "List"); break;
+    case SET_VIEW: snprintf(buf, cap, "View: %s", g_siml ? "Normal" : g_view_grid ? "Tiles" : "List"); break;
     case SET_DOWNLOAD: snprintf(buf, cap, "%s", "NetBoux"); break;
     case SET_MENU_THEME: {
         static const char *const mt[5] = { "Blue", "Dark", "Purple", "Green", "Warm" };
@@ -1381,7 +1412,7 @@ static void settings_update(const Pad *p)
             break;
         case SET_SOUNDSET: g_sound_set = (g_sound_set + dir + SOUNDSET_COUNT) % SOUNDSET_COUNT; config_save(); sfx(SFX_SELECT); break;
         case SET_FOLDER_COLOR: g_folder_color = (g_folder_color + dir + 5) % 5; config_save(); break;
-        case SET_FONT: g_font = (g_font + dir + 4) % 4; config_save(); break;
+        case SET_FONT: { const int nf = g_uf_loaded ? 5 : 4; g_font = (g_font + dir + nf) % nf; config_save(); break; }
         case SET_BG:
             g_bg = (g_bg + dir + 4) % 4;
 #ifndef UI_CLASSIC
@@ -2803,8 +2834,13 @@ static void update(const Pad *p0)
         if (p->pressed & PAD_UP && g_mus_count) { g_mus_cursor = g_mus_cursor > 0 ? g_mus_cursor - 1 : g_mus_count - 1; sfx(SFX_MOVE); }
         if (p->pressed & PAD_DOWN && g_mus_count) { g_mus_cursor = g_mus_cursor + 1 < g_mus_count ? g_mus_cursor + 1 : 0; sfx(SFX_MOVE); }
         if (p->pressed & PAD_A && g_mus_count) {
-            player_set_list((const char (*)[PLAYER_PATH])g_mus_paths, g_mus_count, g_mus_cursor);
-            player_play();
+            /* the song that is playing: A pauses or goes on; another song: A plays it */
+            if (player_active() && player_index() == g_mus_cursor) {
+                player_toggle_pause();
+            } else {
+                player_set_list((const char (*)[PLAYER_PATH])g_mus_paths, g_mus_count, g_mus_cursor);
+                player_play();
+            }
             sfx(SFX_SELECT);
         }
         if (p->pressed & (PAD_LEFT | PAD_LB)) player_prev();
@@ -3169,7 +3205,8 @@ static void draw_help_bar_modern(int y)
         int tw = 0;
         const int ar = g_lang == LANG_AR ? ui_arabic_find(label) : -1;
         if (ar >= 0) tw = ui_arabic_width(ar);
-        else if (g_font > 0) tw = ui_text_width(g_font - 1, label);
+        else if (g_font == 4 && ui_user_font_ready()) tw = ui_user_text_width(label);
+        else if (g_font > 0 && g_font < 4) tw = ui_text_width(g_font - 1, label);
         else { uint32_t bw, bh; xsdk_text_measure(label, 1, &bw, &bh); tw = (int)bw; }
         widths[i] = (items[i].b2 >= 0 ? 2.0f : 1.0f) * 30.0f + 8.0f + (float)tw + 26.0f;
         sum += widths[i];
@@ -3245,7 +3282,13 @@ static void draw_siml_card(const Browser *b)
     ui_fill((float)x, (float)y, (float)w, (float)h, 24.0f, 0x40141A26);
     ui_ring((float)x, (float)y, (float)w, (float)h, 24.0f, 1.5f, 0x38FFFFFF);
     ui_flush();
-    ui_icon(e->is_dir ? ICON_FOLDER : ICON_FILE, (float)(x + 24), (float)(y + 26), 64.0f,
+    /* the folder picture follows the Folder style setting, as in the list and the tiles */
+    if (e->is_dir && g_folder_style == 2 && ui_has_custom_icon())
+        ui_custom_icon((float)(x + 24), (float)(y + 26), 64.0f, 0xFFFFFFFF);
+    else if (e->is_dir && g_folder_style == 1)
+        ui_button_tint(10, (float)(x + 24), (float)(y + 26), 64.0f, FOLDER_COLORS[g_folder_color]);
+    else
+        ui_icon(e->is_dir ? ICON_FOLDER : ICON_FILE, (float)(x + 24), (float)(y + 26), 64.0f,
             e->is_dir ? FOLDER_COLORS[g_folder_color] : 0xFFDCE1EA);
     ui_flush();
     put(x + 110, y + 40, 0xFF30D158, "%s", e->is_dir ? "Folder" : "File");
@@ -3485,7 +3528,21 @@ static void draw_now_bar_modern(void)
 static void draw_now_playing(int x, int y)
 {
     if (g_modern) {
-        draw_now_bar_modern();
+        /* the bar shows for 4 seconds when a new song starts, then it goes away (pause does not change it) */
+        static int last_song = -2;
+        static int seen = 0;
+        static double shown_until = 0.0;
+        const int cur = player_active() ? player_index() : -1;
+        if (!seen) {                          /* the app has just opened: show the bar for 4 seconds */
+            seen = 1;
+            last_song = cur;
+            shown_until = vid_wall() + 4.0;
+        } else if (cur != last_song) {
+            last_song = cur;
+            if (cur >= 0) shown_until = vid_wall() + 4.0;
+        }
+        if (vid_wall() < shown_until)
+            draw_now_bar_modern();
         return;
     }
     if (!player_active() || (g_modern && g_card_frames > 0) || g_mode == MODE_PICK_WALL || g_mode == MODE_SETTINGS)
@@ -3615,8 +3672,10 @@ int main(void)
     xsdk_log_write("files: display %ux%u", (unsigned)width, (unsigned)height);
 #ifndef UI_CLASSIC
     g_modern = ui_open();
-    if (g_modern)
+    if (g_modern) {
         g_list_rows = 14;
+        user_font_load();
+    }
     xsdk_log_write("files: glass look %s", g_modern ? "on" : "off (text only)");
 #endif
 

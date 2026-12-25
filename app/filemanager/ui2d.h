@@ -52,6 +52,13 @@ int ui_arabic_find(const char *s);
 int ui_arabic_width(int index);
 void ui_arabic(int index, float x, float y, uint32_t argb);
 bool ui_has_background(void);
+/* A font file from the drive, as an atlas (userfont.h): uploaded once, drawn with ui_user_text. */
+struct UserFontAtlas;
+bool ui_user_font_set(const struct UserFontAtlas *a);
+void ui_user_font_clear(void);
+bool ui_user_font_ready(void);
+int ui_user_text_width(const char *utf8);
+void ui_user_text(float x, float y, uint32_t argb, const char *utf8);
 void ui_background(void);              /* the start screen's picture, centred, full height */
 
 /* Pictures from the built-in table: album covers and the controller buttons. */

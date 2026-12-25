@@ -19,6 +19,8 @@ set(CORE_SOURCES
     player.c
     stream_audio.c
     iso9660.c
+    fontcff.c
+    userfont.c
     tar_x.c
     gzip_x.c
     music.c

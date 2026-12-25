@@ -1,6 +1,7 @@
 /* ui2d: see ui2d.h. It follows xsdk's own text drawing (src/text.c): a ring of vertex memory in blocks, each block
  * reused once the GPU has passed the fence queued when the block was left, quads drawn with one indexed draw. */
 #include "ui2d.h"
+#include "userfont.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -44,7 +45,8 @@ enum {
     TEXTURE_FONT0 = TEXTURE_BACKGROUND + 1,
     TEXTURE_FLAG0 = TEXTURE_FONT0 + 3,
     TEXTURE_ARABIC = TEXTURE_FLAG0 + FLAG_COUNT,
-    TEXTURE_CUSTOM = TEXTURE_ARABIC + 1
+    TEXTURE_CUSTOM = TEXTURE_ARABIC + 1,
+    TEXTURE_USERFONT = TEXTURE_CUSTOM + 1
 };
 
 static const uint32_t quad_indices[INDICES_PER_QUAD] = { 0, 1, 2, 2, 1, 3 };
@@ -72,6 +74,10 @@ typedef struct {
     XsdkTexture arabic;
     XsdkTexture custom_icon;
     bool has_custom_icon;
+    XsdkTexture userfont;
+    bool has_userfont;
+    UserGlyph uglyph[256];
+    int uascent, uw, uh;
     XsdkTexture buttons[BUTTON_COUNT];
     XsdkSamplerState sampler;
     XsdkShader vertex;
@@ -197,6 +203,7 @@ static NTSTATUS make_ring(void)
 
 static void release(void)
 {
+    if (ui.has_userfont) { xsdk_texture_free(&ui.userfont); ui.has_userfont = false; }
     if (ui.ring)
         xsdk_gpu_free(ui.ring);
     for (int i = 0; i < ui.bg_count; i++)
@@ -273,6 +280,7 @@ static const XsdkTexture *texture_of(int which)
     if (which == TEXTURE_POSTER) return &ui.poster;
     if (which == TEXTURE_BACKGROUND) return &ui.bg[ui.bg_cur];
     if (which == TEXTURE_ARABIC) return &ui.arabic;
+    if (which == TEXTURE_USERFONT) return &ui.userfont;
     if (which == TEXTURE_CUSTOM) return &ui.custom_icon;
     if (which >= TEXTURE_FLAG0) return &ui.flags[which - TEXTURE_FLAG0];
     if (which >= TEXTURE_FONT0) return &ui.fonts[which - TEXTURE_FONT0];
@@ -624,6 +632,65 @@ void ui_text(int font, float x, float y, uint32_t argb, const char *utf8)
     for (uint32_t cp = next_cp(&p); cp; cp = next_cp(&p)) {
         const FontGlyph *g = find_glyph(f, cp);
         if (!g) { if (cp != 0xFFFF) pen += 0; continue; }
+        if (g->w && g->h) {
+            const float x0 = pen + g->bx, y0 = y + g->by;
+            const float x1 = x0 + g->w, y1 = y0 + g->h;
+            put_quad(x0, y0, x1, y1, color, g->x / aw, g->y / ah, (g->x + g->w) / aw, (g->y + g->h) / ah,
+                (x0 + x1) * 0.5f, (y0 + y1) * 0.5f, g->w * 0.5f, g->h * 0.5f, 0.0f, 0.0f, 1.0f, 1.0f);
+        }
+        pen += g->adv;
+    }
+    ui_flush();
+}
+
+/* ------------------------------------------------------------ the font from the drive (userfont) */
+
+bool ui_user_font_set(const UserFontAtlas *a)
+{
+    if (!ui.open || !a || !a->pix) return false;
+    ui_user_font_clear();
+    NTSTATUS st = xsdk_texture_create(&ui.userfont, XSDK_FORMAT_R8, (uint32_t)a->aw, (uint32_t)a->ah, 1, true);
+    if (!NT_SUCCESS(st)) return false;
+    xsdk_texture_upload(&ui.userfont, 0, a->pix, (uint32_t)a->aw);
+    xsdk_gpu_invalidate(ui.userfont.address, ui.userfont.size_bytes);
+    memcpy(ui.uglyph, a->g, sizeof ui.uglyph);
+    ui.uascent = a->ascent;
+    ui.uw = a->aw;
+    ui.uh = a->ah;
+    ui.has_userfont = true;
+    return true;
+}
+
+void ui_user_font_clear(void)
+{
+    if (ui.has_userfont) xsdk_texture_free(&ui.userfont);
+    ui.has_userfont = false;
+}
+
+bool ui_user_font_ready(void) { return ui.has_userfont; }
+
+int ui_user_text_width(const char *utf8)
+{
+    if (!ui.has_userfont || !utf8) return 0;
+    float w = 0;
+    const char *p = utf8;
+    for (uint32_t cp = next_cp(&p); cp; cp = next_cp(&p))
+        if (cp < 256) w += ui.uglyph[cp].adv;
+    return (int)(w + 0.5f);
+}
+
+void ui_user_text(float x, float y, uint32_t argb, const char *utf8)
+{
+    if (!ui.open || !ui.has_userfont || !utf8)
+        return;
+    const float color[4] = { channel(argb >> 16), channel(argb >> 8), channel(argb), channel(argb >> 24) };
+    const float aw = (float)ui.uw, ah = (float)ui.uh;
+    use_texture(TEXTURE_USERFONT);
+    const char *p = utf8;
+    float pen = x;
+    for (uint32_t cp = next_cp(&p); cp; cp = next_cp(&p)) {
+        if (cp >= 256) continue;
+        const UserGlyph *g = &ui.uglyph[cp];
         if (g->w && g->h) {
             const float x0 = pen + g->bx, y0 = y + g->by;
             const float x1 = x0 + g->w, y1 = y0 + g->h;
