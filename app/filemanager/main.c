@@ -3118,7 +3118,7 @@ static void draw_music_modern(void)
     /* the glass bar: the cover, the song, the wave, the time, and the progress line on top */
     const float px = 150.0f, py = 64.0f, pw = 980.0f, ph = 88.0f;   /* the bar: top centre, as in the design */
     ui_fill(px, py, pw, ph, 44.0f, 0x66202A3C);
-    ui_ring(px, py, pw, ph, 44.0f, 1.5f, 0x44FFFFFF);
+    ui_ring(px, py, pw, ph, 44.0f, 1.5f, 0x26FFFFFF);
     ui_flush();
     float frac = (player_active() && inf.seconds) ? (float)pos / (float)inf.seconds : 0.0f;
     if (frac > 1.0f) frac = 1.0f;
@@ -3282,7 +3282,7 @@ static void draw_siml_card(const Browser *b)
     char size[32];
     human_size(size, sizeof size, e->size);
     ui_fill((float)x, (float)y, (float)w, (float)h, 24.0f, 0x40141A26);
-    ui_ring((float)x, (float)y, (float)w, (float)h, 24.0f, 1.5f, 0x38FFFFFF);
+    ui_ring((float)x, (float)y, (float)w, (float)h, 24.0f, 1.5f, 0x22FFFFFF);
     ui_flush();
     /* the folder picture follows the Folder style setting, as in the list and the tiles */
     if (e->is_dir && g_folder_style == 2 && ui_has_custom_icon())
@@ -3300,6 +3300,15 @@ static void draw_siml_card(const Browser *b)
     ui_flush();
     put(x + 36, y + 380, COL_DIM, "%s", "Extracts to a new folder:");
     put(x + 36, y + 410, COL_TEXT, "%.30s", e->name);
+}
+
+/* a picture icon (for the wallpaper item): a frame, a sun and a hill, drawn from shapes */
+static void draw_picture_icon(float x, float y, float size, uint32_t argb)
+{
+    ui_ring(x, y, size, size, size * 0.18f, size * 0.07f, argb);
+    ui_fill(x + size * 0.22f, y + size * 0.20f, size * 0.18f, size * 0.18f, size * 0.09f, argb);
+    ui_fill(x + size * 0.14f, y + size * 0.52f, size * 0.72f, size * 0.26f, size * 0.07f, argb);
+    ui_flush();
 }
 
 static void draw_frame_modern(void)
@@ -3357,7 +3366,7 @@ static void draw_frame_modern(void)
             ui_icon(icon, MLIST_X + 6, y + (ph - isz) / 2.0f, isz, color);
     }
     ui_fill(MLIST_X, 650, w_list, 46, 23, 0x40141A26);
-    ui_ring(MLIST_X, 650, w_list, 46, 23, 1.5f, 0x38FFFFFF);
+    ui_ring(MLIST_X, 650, w_list, 46, 23, 1.5f, 0x22FFFFFF);
     ui_flush();
 
     /* ---- the text over them */
@@ -3409,7 +3418,11 @@ static void draw_frame_modern(void)
             float yy = y + 78 + (float)(i * MROW_H);
             if (i == g_menu_cursor)
                 selection_pill(x + 18, yy - 2, w - 36, 32, 16);
-            ui_icon(g_menu_icon[i], g_lang == LANG_AR ? x + w - 56.0f : x + 36.0f, yy + 1, (float)ICON_PX[g_icon_size], 0xFFE6ECF5);
+            const float ix = g_lang == LANG_AR ? x + w - 56.0f : x + 36.0f;
+            if (i == M_WALL)
+                draw_picture_icon(ix, yy + 1, (float)ICON_PX[g_icon_size], g_menu_icon_color[i]);
+            else
+                ui_icon(g_menu_icon[i], ix, yy + 1, (float)ICON_PX[g_icon_size], g_menu_icon_color[i]);
             /* the groups are split by a thin line, like the menus of the new systems */
             if (i == M_NEWDIR || i == M_UNMARK || i == M_UNZIP || i == M_LANG)
                 ui_fill(x + 24, yy + MROW_H - 6, w - 48, 1, 0, 0x33FFFFFF);
@@ -3445,7 +3458,7 @@ static void draw_frame_modern(void)
         xsdk_text_measure(msg, 1, &tw, &th);
         const float w = 520.0f, h = 260.0f, x = (1280.0f - w) / 2.0f, y = (720.0f - h) / 2.0f;
         ui_fill(x, y, w, h, 36.0f, 0xF0141A26);
-        ui_ring(x, y, w, h, 36.0f, 1.5f, 0x30FFFFFF);
+        ui_ring(x, y, w, h, 36.0f, 1.5f, 0x1CFFFFFF);
         ui_flush();
         text_at((int)(x + (w - (float)tw) / 2.0f), (int)y + 60, 1, COL_TEXT, msg);
         /* Apply: the light pill (A); Cancel: the dark outlined pill (B) */
@@ -3458,7 +3471,7 @@ static void draw_frame_modern(void)
         /* the progress card: a folder icon, the title, the current file, and a light progress bar */
         const float x = 380, y = 260, w = 520, h = 210;
         ui_fill(x, y, w, h, 34.0f, 0xE6141A26);
-        ui_ring(x, y, w, h, 34.0f, 1.5f, 0x30FFFFFF);
+        ui_ring(x, y, w, h, 34.0f, 1.5f, 0x1CFFFFFF);
         ui_flush();
         ui_icon(ICON_FOLDER, x + 30, y + 40, 72, 0xFF5E5CE6);
         ui_flush();
@@ -3505,7 +3518,7 @@ static void draw_now_bar_modern(void)
     const float px = 290.0f, py = 16.0f, pw = 700.0f, ph = 56.0f;
     const uint32_t accent = 0xFF000000 | ACCENTS[g_accent];
     ui_fill(px, py, pw, ph, 28.0f, 0x66202A3C);
-    ui_ring(px, py, pw, ph, 28.0f, 1.2f, 0x44FFFFFF);
+    ui_ring(px, py, pw, ph, 28.0f, 1.2f, 0x26FFFFFF);
     ui_flush();
     float frac = inf.seconds ? (float)pos / (float)inf.seconds : 0.0f;
     if (frac > 1.0f) frac = 1.0f;
