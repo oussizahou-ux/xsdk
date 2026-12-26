@@ -135,14 +135,15 @@ static bool g_sound_on = true;
 static int g_icon_size = 1;                   /* 0 small, 1 normal, 2 large */
 static int g_accent = 0;                      /* 0 blue, 1 green, 2 purple, 3 orange */
 static int g_font = 0;                        /* 0 built-in, 1 sans, 2 mono, 3 serif, 4 the font file from the drive */
-/* the font from the drive: hdd:/FLO/fonts/font.otf (or font.ttf). Its atlas is built once at start. */
+/* the font from the drive: hdd:/FILES oussi/fonts/font.otf (or font.ttf), next to the app. Built once at start. */
 static UserFontAtlas g_uf;
 static int g_uf_loaded = 0;
 static char g_uf_name[64] = "Font file";
 static void user_font_load(void)
 {
-    static const char *const paths[2] = { "hdd:/FLO/fonts/font.otf", "hdd:/FLO/fonts/font.ttf" };
-    for (int i = 0; i < 2; i++) {
+    static const char *const paths[4] = { "hdd:/FILES oussi/fonts/font.otf", "hdd:/FILES oussi/fonts/font.ttf",
+                                          "hdd:/FLO/fonts/font.otf", "hdd:/FLO/fonts/font.ttf" };
+    for (int i = 0; i < 4; i++) {
         FILE *f = fopen(paths[i], "rb");
         if (!f) continue;
         fseek(f, 0, SEEK_END);
@@ -152,7 +153,7 @@ static void user_font_load(void)
         if (buf && fread(buf, 1, (size_t)n, f) == (size_t)n && userfont_build(buf, (unsigned long)n, &g_uf) == 0) {
             if (ui_user_font_set(&g_uf)) {
                 g_uf_loaded = 1;
-                snprintf(g_uf_name, sizeof g_uf_name, "%s", i == 0 ? "font.otf" : "font.ttf");
+                snprintf(g_uf_name, sizeof g_uf_name, "%s", (i % 2) == 0 ? "font.otf" : "font.ttf");
             }
             userfont_free(&g_uf);
         }
@@ -3529,20 +3530,8 @@ static void draw_now_bar_modern(void)
 static void draw_now_playing(int x, int y)
 {
     if (g_modern) {
-        /* the bar shows for 4 seconds when a new song starts, then it goes away (pause does not change it) */
-        static int last_song = -2;
-        static int seen = 0;
-        static double shown_until = 0.0;
-        const int cur = player_active() ? player_index() : -1;
-        if (!seen) {                          /* the app has just opened: show the bar for 4 seconds */
-            seen = 1;
-            last_song = cur;
-            shown_until = vid_wall() + 4.0;
-        } else if (cur != last_song) {
-            last_song = cur;
-            if (cur >= 0) shown_until = vid_wall() + 4.0;
-        }
-        if (vid_wall() < shown_until)
+        /* the bar stays while a song list is loaded (the music keeps playing, the bar keeps showing it) */
+        if (player_count() > 0)
             draw_now_bar_modern();
         return;
     }
