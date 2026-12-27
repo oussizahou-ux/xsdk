@@ -21,8 +21,19 @@ static const char *const candidates[] = {
     "usb1:/GY7",
 };
 
+static char g_music_extra[FO_PATH] = "";
+
+void music_set_extra(const char *folder)
+{
+    snprintf(g_music_extra, sizeof g_music_extra, "%s/GY7", folder);
+}
+
 bool music_find(char *out, int cap)
 {
+    if (g_music_extra[0] && fo_is_dir(g_music_extra)) {
+        snprintf(out, cap, "%s", g_music_extra);
+        return true;
+    }
     for (size_t i = 0; i < sizeof candidates / sizeof candidates[0]; i++) {
         if (fo_is_dir(candidates[i])) {
             snprintf(out, cap, "%s", candidates[i]);

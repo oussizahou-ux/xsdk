@@ -9,6 +9,7 @@
 
 /* Finds the GY7 folder and writes its path into out. False if none of the places has one. */
 bool music_find(char *out, int cap);
+void music_set_extra(const char *folder);   /* the GY7 folder inside this folder is looked at first */
 /* Makes the folder's WAV files the playlist (in name order) and returns how many. */
 int music_load(const char *dir);
 

@@ -140,6 +140,75 @@ static bool g_sound_on = true;
 static int g_icon_size = 1;                   /* 0 small, 1 normal, 2 large */
 static int g_accent = 0;                      /* 0 blue, 1 green, 2 purple, 3 orange */
 static int g_font = 0;                        /* 0 built-in, 1 sans, 2 mono, 3 serif, 4 the font file from the drive */
+/* the FLO folder (the one with FILES oussi.xex inside). It is searched for when the app opens, because
+ * the folder may be on any drive; the settings, fonts, FTP login and GY7 music are all kept in it. */
+static char g_base[FO_PATH] = "hdd:/FLO";
+static void base_join(char *out, size_t cap, const char *rel) { snprintf(out, cap, "%s/%s", g_base, rel); }
+/* a path inside the FLO folder is kept relative to it, so it still works when the folder moves */
+static void path_to_store(const char *full, char *out, size_t cap)
+{
+    const size_t bl = strlen(g_base);
+    if (!strncmp(full, g_base, bl) && full[bl] == '/') snprintf(out, cap, "%s", full + bl + 1);
+    else snprintf(out, cap, "%s", full);
+}
+/* a stored path: one with a drive in it is used as it is; a relative one is joined to the FLO folder */
+static void path_from_store(const char *stored, char *out, size_t cap)
+{
+    if (!stored[0]) { out[0] = 0; return; }
+    if (strchr(stored, ':')) snprintf(out, cap, "%s", stored);
+    else base_join(out, cap, stored);
+}
+/* where a picker starts: the gif folder for pictures, the fonts folder for fonts (inside the FLO folder) */
+static void pick_folder_for(int kind, char *out, size_t cap)
+{
+    char d[FO_PATH];
+    base_join(d, sizeof d, kind == 1 ? "fonts" : "gif");
+    if (fo_is_dir(d)) snprintf(out, cap, "%s", d);
+    else snprintf(out, cap, "%s", "hdd:/");
+}
+static int base_is_app(const char *folder)
+{
+    char p[FO_PATH];
+    snprintf(p, sizeof p, "%s/FILES oussi.xex", folder);
+    return fo_exists(p);
+}
+/* looks for a folder named flo (any upper or lower case) that has FILES oussi.xex inside it, in
+ * the folder given and the folders under it, a few levels down. Returns 1 when found. */
+static int base_scan(const char *dir, int depth, int *budget)
+{
+    if (*budget <= 0) return 0;
+    (*budget)--;
+    FoEntry *e = NULL;
+    int n = 0;
+    if (fo_list(dir, &e, &n) != FO_OK) return 0;
+    int found = 0;
+    for (int i = 0; i < n && !found; i++) {
+        if (!e[i].is_dir) continue;
+        char child[FO_PATH];
+        const size_t dl = strlen(dir);
+        if (dl > 0 && dir[dl - 1] == '/') snprintf(child, sizeof child, "%s%s", dir, e[i].name);
+        else snprintf(child, sizeof child, "%s/%s", dir, e[i].name);
+        if (!strcasecmp(e[i].name, "flo") && base_is_app(child)) {
+            snprintf(g_base, sizeof g_base, "%s", child);
+            found = 1;
+        } else if (depth > 0) {
+            found = base_scan(child, depth - 1, budget);
+        }
+    }
+    fo_list_free(e);
+    return found;
+}
+
+static void base_find(void)
+{
+    static const char *const roots[] = { "hdd:/", "usb0:/", "usb1:/", "mu0:/", "mu1:/", "game:/" };
+    if (base_is_app("hdd:/FLO")) { snprintf(g_base, sizeof g_base, "%s", "hdd:/FLO"); return; }
+    for (size_t r = 0; r < sizeof roots / sizeof roots[0]; r++) {
+        int budget = 400;                   /* the most folders looked into, so the search stays short */
+        if (base_scan(roots[r], 3, &budget)) return;
+    }
+}
+
 /* the font from the drive: hdd:/FILES oussi/fonts/font.otf (or font.ttf), next to the app. Built once at start. */
 static UserFontAtlas g_uf;
 static int g_uf_loaded = 0;
@@ -204,7 +273,9 @@ static int ftp_ready(void) { return g_ftp_user[0] && g_ftp_pass[0]; }
 
 static void ftp_load_cfg(void)
 {
-    FILE *f = fopen("hdd:/FILES oussi/ftp.cfg", "rb");
+    char pcfg[FO_PATH];
+    base_join(pcfg, sizeof pcfg, "ftp.cfg");
+    FILE *f = fopen(pcfg, "rb");
     if (!f) return;
     char a[64] = "", b[64] = "", c[16] = "";
     if (!fgets(a, sizeof a, f)) a[0] = 0;
@@ -222,7 +293,9 @@ static void ftp_load_cfg(void)
 
 static void ftp_save_cfg(void)
 {
-    FILE *f = fopen("hdd:/FILES oussi/ftp.cfg", "wb");
+    char pcfg[FO_PATH];
+    base_join(pcfg, sizeof pcfg, "ftp.cfg");
+    FILE *f = fopen(pcfg, "wb");
     if (!f) return;
     fprintf(f, "%s\n%s\n%d\n", g_ftp_user, g_ftp_pass, g_ftp_port);
     fclose(f);
@@ -266,29 +339,46 @@ static void ftp_toggle(void)
 static char g_font_path[FO_PATH] = "";      /* the font file the user picked (hdd:/FILES oussi/font.cfg) */
 static void font_save_path(const char *path)
 {
-    FILE *f = fopen("hdd:/FILES oussi/font.cfg", "wb");
+    char pcfg[FO_PATH], rel[FO_PATH];
+    base_join(pcfg, sizeof pcfg, "font.cfg");
+    path_to_store(path, rel, sizeof rel);
+    FILE *f = fopen(pcfg, "wb");
     if (!f) return;
-    fprintf(f, "%s\n", path);
+    fprintf(f, "%s\n", rel);
     fclose(f);
 }
 static void font_load_path(void)
 {
-    FILE *f = fopen("hdd:/FILES oussi/font.cfg", "rb");
+    char pcfg[FO_PATH], tmp[FO_PATH] = "";
+    base_join(pcfg, sizeof pcfg, "font.cfg");
+    FILE *f = fopen(pcfg, "rb");
     if (!f) return;
-    if (!fgets(g_font_path, sizeof g_font_path, f)) g_font_path[0] = 0;
+    if (!fgets(tmp, sizeof tmp, f)) tmp[0] = 0;
     fclose(f);
-    g_font_path[strcspn(g_font_path, "\r\n")] = 0;
+    tmp[strcspn(tmp, "\r\n")] = 0;
+    path_from_store(tmp, g_font_path, sizeof g_font_path);
 }
 static void user_font_load(void)
 {
     font_load_path();
-    char paths[5][FO_PATH];
+    char paths[10][FO_PATH];
     int np = 0;
     if (g_font_path[0]) snprintf(paths[np++], FO_PATH, "%s", g_font_path);
-    snprintf(paths[np++], FO_PATH, "%s", "hdd:/FILES oussi/fonts/font.otf");
-    snprintf(paths[np++], FO_PATH, "%s", "hdd:/FILES oussi/fonts/font.ttf");
-    snprintf(paths[np++], FO_PATH, "%s", "hdd:/FLO/fonts/font.otf");
-    snprintf(paths[np++], FO_PATH, "%s", "hdd:/FLO/fonts/font.ttf");
+    {
+        char d[FO_PATH];
+        base_join(d, sizeof d, "fonts");
+        FoEntry *e = NULL;
+        int n = 0;
+        if (fo_list(d, &e, &n) == FO_OK) {
+            for (int i = 0; i < n && np < 10; i++) {
+                if (e[i].is_dir) continue;
+                const size_t l = strlen(e[i].name);
+                if (l > 4 && (!strcasecmp(e[i].name + l - 4, ".otf") || !strcasecmp(e[i].name + l - 4, ".ttf")))
+                    snprintf(paths[np++], FO_PATH, "%s/%s", d, e[i].name);
+            }
+        }
+        fo_list_free(e);
+    }
     for (int i = 0; i < np; i++) {
         FILE *f = fopen(paths[i], "rb");
         if (!f) continue;
@@ -1208,7 +1298,7 @@ static void menu_run(MenuItem m)
         break;
     }
     case M_WALL:
-        pick_load(g_b.path[0] ? g_b.path : "hdd:/");
+        { char start[FO_PATH]; pick_folder_for(0, start, sizeof start); pick_load(start); }
         g_pick_for = 0;
         g_mode = MODE_PICK_WALL;
         break;
@@ -1346,9 +1436,11 @@ static void pick_load(const char *path)
 
 static void wallpaper_save_path(const char *path)
 {
+    char rel[FO_PATH];
+    path_to_store(path, rel, sizeof rel);
     FILE *f = fopen(WALL_CFG, "w");
     if (!f) return;
-    fprintf(f, "%s\n", path);
+    fprintf(f, "%s\n", rel);
     fclose(f);
 }
 
@@ -1581,7 +1673,7 @@ static void settings_update(const Pad *p)
         case SET_SOUND: g_sound_on = !g_sound_on; config_save(); break;
         case SET_WALL:
             if (p->pressed & PAD_A) {
-                pick_load(g_b.path[0] ? g_b.path : "hdd:/");
+                { char start[FO_PATH]; pick_folder_for(0, start, sizeof start); pick_load(start); }
                 g_pick_for = 0;
                 g_mode = MODE_PICK_WALL;
                 return;
@@ -1592,7 +1684,7 @@ static void settings_update(const Pad *p)
         case SET_FOLDER: g_folder_style = (g_folder_style + dir + 3) % 3; config_save(); break;
         case SET_FONTFILE:                      /* pick a font file, like a wallpaper */
             g_pick_for = 1;
-            pick_load("hdd:/");
+            { char start[FO_PATH]; pick_folder_for(1, start, sizeof start); pick_load(start); }
             g_mode = MODE_PICK_WALL;
             sfx(SFX_SELECT);
             break;
@@ -1900,11 +1992,21 @@ static void draw_pick(void)
     put(x, y - 18, COL_DIM, "%s", g_pick.path[0] ? g_pick.path : T(S_DRIVES));
     if (g_pick.count == 0)
         put(x, y, COL_DIM, "%s", T(S_EMPTY));
-    for (int i = 0; i < g_pick.count && i < 20; i++) {
+    /* the list scrolls: the window moves with the cursor, and small marks show rows above or below */
+    enum { PICK_VISIBLE = 15 };
+    if (g_pick.cursor < g_pick.top) g_pick.top = g_pick.cursor;
+    if (g_pick.cursor >= g_pick.top + PICK_VISIBLE) g_pick.top = g_pick.cursor - PICK_VISIBLE + 1;
+    if (g_pick.top > g_pick.count - PICK_VISIBLE) g_pick.top = g_pick.count - PICK_VISIBLE;
+    if (g_pick.top < 0) g_pick.top = 0;
+    const int pick_last = g_pick.top + PICK_VISIBLE < g_pick.count ? g_pick.top + PICK_VISIBLE : g_pick.count;
+    for (int i = g_pick.top; i < pick_last; i++) {
         const FoEntry *e = &g_pick.list[i];
+        const int row = i - g_pick.top;
         const uint32_t c = i == g_pick.cursor ? COL_TITLE : (e->is_dir ? COL_DIR : COL_TEXT);
-        put(x, y + i * CELL_H, c, "%s %s%s", i == g_pick.cursor ? ">" : " ", e->name, e->is_dir ? "/" : "");
+        put(x, y + row * CELL_H, c, "%s %s%s", i == g_pick.cursor ? ">" : " ", e->name, e->is_dir ? "/" : "");
     }
+    if (g_pick.top > 0) put(x + 520, y - 40, COL_DIM, "%s", "^");
+    if (pick_last < g_pick.count) put(x + 520, y + PICK_VISIBLE * CELL_H - 10, COL_DIM, "%s", "v");
 }
 
 static void kb_open_for(int target)
@@ -3474,6 +3576,9 @@ static void draw_help_bar_modern(int y)
     const float total_x = 640.0f;
     float widths[6];
     float sum = 0.0f;
+    float pad = 26.0f;                  /* the room around each label; it shrinks when the labels are long */
+    for (int pass = 0; pass < 2; pass++) {
+    sum = 0.0f;
     for (int i = 0; i < 6; i++) {
         /* measured in the font that is drawn: an Arabic picture, the chosen font, or the built-in one */
         const char *label = T(items[i].string);
@@ -3484,9 +3589,16 @@ static void draw_help_bar_modern(int y)
         else if (g_font > 0 && g_font < 4) tw = ui_text_width(g_font - 1, label);
         else { uint32_t bw, bh; xsdk_text_measure(label, 1, &bw, &bh); tw = (int)bw; }
         const float icon_w = items[i].b1 == -2 ? 56.0f : (items[i].b2 >= 0 ? 60.0f : 30.0f);
-        widths[i] = icon_w + 8.0f + (float)tw + 26.0f;
+        widths[i] = icon_w + 8.0f + (float)tw + pad;
         sum += widths[i];
     }
+    if (sum <= 1140.0f) break;
+    pad = 10.0f;
+    }
+    const float bw = sum + 40.0f > 1200.0f ? 1200.0f : sum + 40.0f;
+    ui_fill(total_x - bw / 2.0f, 650.0f, bw, 46.0f, 23.0f, 0x40141A26);
+    ui_ring(total_x - bw / 2.0f, 650.0f, bw, 46.0f, 23.0f, 1.5f, 0x22FFFFFF);
+    ui_flush();
     float x = total_x - sum / 2.0f;
     for (int i = 0; i < 6; i++) {
         if (items[i].b1 == -2) {
@@ -3520,6 +3632,8 @@ static void draw_tiles_modern(const Browser *b)
             const FoEntry *e = &b->list[i];
             const float x = (float)(GRID_X + c * (TILE_W + 16)), y = (float)(GRID_Y + r * (TILE_H + 14));
             ui_fill(x, y, (float)TILE_W, (float)TILE_H, 18.0f, 0x40141A26);
+            if (b->marked[i])
+                ui_fill(x, y, (float)TILE_W, (float)TILE_H, 18.0f, 0x4030D158);
             if (i == b->cursor)
                 selection_pill(x, y, (float)TILE_W, (float)TILE_H, 18.0f);
             if (e->is_dir) {
@@ -3635,6 +3749,9 @@ static void draw_frame_modern(void)
         const FoEntry *e = &b->list[i];
         float y = (float)(MLIST_Y + row * MROW_H);
         const float ph = (float)(MROW_H - 4);
+        /* each row sits on a faint glass strip, so the rows are easy to tell apart */
+        ui_fill((float)MLIST_X, (float)(MLIST_Y + row * MROW_H), (float)(w_list - 4), (float)(MROW_H - 4), 12.0f, 0x12FFFFFF);
+        ui_flush();
         if (b->marked[i])
             ui_fill(MLIST_X - 8, y, w_list + 16, ph, MPILL_R, 0x4030D158);
         if (i == b->cursor)
@@ -3649,8 +3766,6 @@ static void draw_frame_modern(void)
         else
             ui_icon(icon, MLIST_X + 6, y + (ph - isz) / 2.0f, isz, color);
     }
-    ui_fill(MLIST_X, 650, w_list, 46, 23, 0x40141A26);
-    ui_ring(MLIST_X, 650, w_list, 46, 23, 1.5f, 0x22FFFFFF);
     ui_flush();
 
     /* ---- the text over them */
@@ -3674,9 +3789,6 @@ static void draw_frame_modern(void)
             break;
         const FoEntry *e = &b->list[i];
         int y = MLIST_Y + row * MROW_H + 5;
-        /* each row sits on a faint glass strip, so the rows are easy to tell apart */
-        ui_fill((float)MLIST_X, (float)(MLIST_Y + row * MROW_H), (float)(w_list - 4), (float)(MROW_H - 4), 12.0f, 0x12FFFFFF);
-        ui_flush();
         uint32_t color = b->marked[i] ? COL_MARK : (e->is_dir ? COL_DIR : COL_TEXT);
         char name[96];
         snprintf(name, sizeof name, "%.84s%s", e->name, e->is_dir ? "/" : "");
@@ -3964,6 +4076,8 @@ int main(void)
     g_modern = ui_open();
     if (g_modern) {
         g_list_rows = 14;
+        base_find();
+        music_set_extra(g_base);
         user_font_load();
         ftp_load_cfg();
         ftp_local_ip();
@@ -3987,7 +4101,9 @@ int main(void)
 #ifndef UI_CLASSIC
         ui_wallpaper_palette(g_bg);
         if (saved[0] && g_modern) {
-            wallpaper_load_frames(saved, NULL);
+            char full[FO_PATH];
+            path_from_store(saved, full, sizeof full);
+            wallpaper_load_frames(full, NULL);
         }
 #endif
     }
