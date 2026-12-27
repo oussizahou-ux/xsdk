@@ -24,6 +24,7 @@
 #include "xsdk/text.h"
 
 #include "fileops.h"
+#include "ftpd.h"
 #include "player.h"
 #ifdef PLAYER_XSDK
 #include "xsdk/xam.h"
@@ -139,6 +140,95 @@ static int g_font = 0;                        /* 0 built-in, 1 sans, 2 mono, 3 s
 static UserFontAtlas g_uf;
 static int g_uf_loaded = 0;
 static char g_uf_name[64] = "Font file";
+static void open_music(void);
+
+static void kb_open_for(int target);
+static void ftp_save_cfg(void);
+/* ---- the FTP server: the console's files, from a computer on the same network. Off until it is turned on in
+ * Settings, and it needs a login: hdd:/FILES oussi/ftp.txt has the user on the first line and the password on the second. */
+static int g_ftp_port = 2121;
+static volatile int g_ftp_stop = 1;
+static volatile int g_ftp_running = 0;
+static FtpConfig g_ftp_cfg;
+static char g_ftp_user[64] = "";
+static char g_ftp_pass[64] = "";
+
+static int ftp_fs_list(const char *path, void (*cb)(void *, const char *, int, uint64_t), void *ctx)
+{
+    FoEntry *e = NULL;
+    int n = 0;
+    if (fo_list(path, &e, &n) != FO_OK) return -1;
+    for (int i = 0; i < n; i++) cb(ctx, e[i].name, e[i].is_dir, e[i].size);
+    fo_list_free(e);
+    return 0;
+}
+static int ftp_fs_mkdir(const char *path) { return fo_mkdirs(path) == FO_OK ? 0 : -1; }
+static int ftp_fs_remove(const char *path)
+{
+    FileJob j;
+    fo_job_init(&j);
+    const int r = fo_delete_tree(&j, path);
+    fo_job_destroy(&j);
+    return r == FO_OK ? 0 : -1;
+}
+static int ftp_fs_isdir(const char *path) { return fo_is_dir(path) ? 1 : 0; }
+
+static int ftp_ready(void) { return g_ftp_user[0] && g_ftp_pass[0]; }
+
+static void ftp_load_cfg(void)
+{
+    FILE *f = fopen("hdd:/FILES oussi/ftp.cfg", "rb");
+    if (!f) return;
+    char a[64] = "", b[64] = "", c[16] = "";
+    if (!fgets(a, sizeof a, f)) a[0] = 0;
+    if (!fgets(b, sizeof b, f)) b[0] = 0;
+    if (!fgets(c, sizeof c, f)) c[0] = 0;
+    fclose(f);
+    a[strcspn(a, "\r\n")] = 0;
+    b[strcspn(b, "\r\n")] = 0;
+    c[strcspn(c, "\r\n")] = 0;
+    snprintf(g_ftp_user, sizeof g_ftp_user, "%s", a);
+    snprintf(g_ftp_pass, sizeof g_ftp_pass, "%s", b);
+    const int port = c[0] ? atoi(c) : 2121;
+    g_ftp_port = (port >= 1 && port <= 65535) ? port : 2121;
+}
+
+static void ftp_save_cfg(void)
+{
+    FILE *f = fopen("hdd:/FILES oussi/ftp.cfg", "wb");
+    if (!f) return;
+    fprintf(f, "%s\n%s\n%d\n", g_ftp_user, g_ftp_pass, g_ftp_port);
+    fclose(f);
+}
+
+static uint32_t ftp_entry(void *c)
+{
+    (void)c;
+    ftpd_serve(g_ftp_port, &g_ftp_cfg, &g_ftp_stop);
+    g_ftp_running = 0;
+    return 0;
+}
+
+static void ftp_toggle(void)
+{
+    if (g_ftp_running) { g_ftp_stop = 1; return; }
+    if (!ftp_ready()) return;
+    g_ftp_cfg.root = "hdd:";
+    g_ftp_cfg.user = g_ftp_user;
+    g_ftp_cfg.pass = g_ftp_pass;
+    g_ftp_cfg.fs.list = ftp_fs_list;
+    g_ftp_cfg.fs.mkdir = ftp_fs_mkdir;
+    g_ftp_cfg.fs.remove_file = ftp_fs_remove;
+    g_ftp_cfg.fs.is_dir = ftp_fs_isdir;
+    g_ftp_stop = 0;
+    g_ftp_running = 1;
+    HANDLE th = 0;
+    if (!NT_SUCCESS(xsdk_thread_create(&th, 512 * 1024, ftp_entry, NULL))) {
+        g_ftp_running = 0;
+        g_ftp_stop = 1;
+    }
+}
+
 static void user_font_load(void)
 {
     static const char *const paths[4] = { "hdd:/FILES oussi/fonts/font.otf", "hdd:/FILES oussi/fonts/font.ttf",
@@ -165,7 +255,7 @@ static void user_font_load(void)
 static int g_bg = 0;                          /* the default background: 0..3 */
 static const int ICON_PX[3] = { 20, 24, 32 };
 static int g_set_cursor;
-enum { SET_LANG, SET_SOUND, SET_SOUNDSET, SET_WALL, SET_WALL_CLEAR, SET_ICONS, SET_MENU_THEME, SET_FONT, SET_BG, SET_ACCENT, SET_FOLDER, SET_FOLDER_COLOR, SET_VIEW, SET_DOWNLOAD, SET_CLOSE, SET_COUNT };
+enum { SET_LANG, SET_SOUND, SET_SOUNDSET, SET_WALL, SET_WALL_CLEAR, SET_ICONS, SET_MENU_THEME, SET_FONT, SET_BG, SET_ACCENT, SET_FOLDER, SET_FOLDER_COLOR, SET_VIEW, SET_DOWNLOAD, SET_MUSIC, SET_FTP, SET_FTP_USER, SET_FTP_PASS, SET_FTP_PORT, SET_CLOSE, SET_COUNT };
 static int g_folder_style = 0;                /* 0 default icon, 1 the FLO picture, 2 the picture the user made */
 #ifndef UI_CLASSIC
 static void menu_glass(float x, float y, float w, float h);
@@ -1145,7 +1235,8 @@ static int g_kb_row, g_kb_col;
 static char g_pw[64];
 static char g_pw_archive[FO_PATH];        /* the protected archive */
 static char g_pw_dest[FO_PATH];           /* where it goes */
-static char g_pw_hint[128];               /* why we ask: "protected" or "wrong password" */
+static char g_pw_hint[128];
+static int g_kb_for = 0;                   /* 0: the archive password; 1 FTP user, 2 FTP password, 3 FTP port */               /* why we ask: "protected" or "wrong password" */
 
 #ifndef UI_CLASSIC
 static void glass_panel(float x, float y, float w, float h, float r);
@@ -1343,6 +1434,11 @@ static const char *settings_label(int item, char *buf, size_t cap)
         break;
     }
     case SET_FOLDER: snprintf(buf, cap, "Folder style: %s", g_folder_style == 2 ? "Mine" : g_folder_style ? "FLO" : "Default"); break;
+    case SET_MUSIC: snprintf(buf, cap, "%s", "Music list"); break;
+    case SET_FTP: snprintf(buf, cap, "FTP server: %s (port %d)", g_ftp_running ? "On" : "Off", g_ftp_port); break;
+    case SET_FTP_USER: snprintf(buf, cap, "FTP user: %s", g_ftp_user[0] ? g_ftp_user : "(not set)"); break;
+    case SET_FTP_PASS: snprintf(buf, cap, "FTP password: %s", g_ftp_pass[0] ? "********" : "(not set)"); break;
+    case SET_FTP_PORT: snprintf(buf, cap, "FTP port: %d", g_ftp_port); break;
     case SET_VIEW: snprintf(buf, cap, "View: %s", g_siml ? "Normal" : g_view_grid ? "Tiles" : "List"); break;
     case SET_DOWNLOAD: snprintf(buf, cap, "%s", "NetBoux"); break;
     case SET_MENU_THEME: {
@@ -1391,6 +1487,23 @@ static void settings_update(const Pad *p)
         case SET_ICONS: g_icon_size = (g_icon_size + dir + 3) % 3; config_save(); break;
         case SET_ACCENT: g_accent = (g_accent + dir + 4) % 4; config_save(); break;
         case SET_FOLDER: g_folder_style = (g_folder_style + dir + 3) % 3; config_save(); break;
+        case SET_MUSIC:                         /* a shortcut: straight to the music list */
+            open_music();
+            sfx(SFX_SELECT);
+            break;
+        case SET_FTP:                           /* turns the FTP server on or off */
+            ftp_toggle();
+            sfx(SFX_SELECT);
+            break;
+        case SET_FTP_USER:
+            kb_open_for(1);
+            break;
+        case SET_FTP_PASS:
+            kb_open_for(2);
+            break;
+        case SET_FTP_PORT:
+            kb_open_for(3);
+            break;
         case SET_VIEW:                          /* list -> tiles -> SIML.ZIP -> list */
             if (g_siml) { g_siml = 0; g_view_grid = 0; }
             else if (g_view_grid) { g_view_grid = 0; g_siml = 1; }
@@ -1675,8 +1788,22 @@ static void draw_pick(void)
     }
 }
 
+static void kb_open_for(int target)
+{
+    g_kb_for = target;
+    g_pw[0] = 0;
+    if (target == 1) snprintf(g_pw, sizeof g_pw, "%s", g_ftp_user);
+    if (target == 3) snprintf(g_pw, sizeof g_pw, "%d", g_ftp_port);
+    snprintf(g_pw_hint, sizeof g_pw_hint, "%s", target == 1 ? "FTP user name" : target == 2 ? "FTP password" : "FTP port (1 to 65535)");
+    g_kb_row = 0;
+    g_kb_col = 0;
+    g_mode = MODE_PASSWORD;
+    sfx(SFX_SELECT);
+}
+
 static void kb_open(const char *archive, const char *dest, int wrong)
 {
+    g_kb_for = 0;
     snprintf(g_pw_archive, sizeof g_pw_archive, "%s", archive);
     snprintf(g_pw_dest, sizeof g_pw_dest, "%s", dest);
     snprintf(g_pw_hint, sizeof g_pw_hint, "%s", wrong ? "Wrong password, try again" : "This archive is protected");
@@ -1698,6 +1825,20 @@ static void kb_type(char ch)
 
 static void kb_submit(void)
 {
+    if (g_kb_for != 0) {
+        if (g_kb_for == 1) snprintf(g_ftp_user, sizeof g_ftp_user, "%s", g_pw);
+        if (g_kb_for == 2) snprintf(g_ftp_pass, sizeof g_ftp_pass, "%s", g_pw);
+        if (g_kb_for == 3) {
+            const int v = atoi(g_pw);
+            if (v >= 1 && v <= 65535) g_ftp_port = v;
+            else set_status(COL_ERR, "%s", "The port must be 1 to 65535");
+        }
+        ftp_save_cfg();
+        g_kb_for = 0;
+        g_mode = MODE_SETTINGS;
+        set_status(COL_MARK, "%s", "Saved");
+        return;
+    }
     char items[1][FO_PATH];
     snprintf(items[0], FO_PATH, "%s", g_pw_archive);
     snprintf(g_next_pw, sizeof g_next_pw, "%s", g_pw);
@@ -1783,6 +1924,12 @@ static void update_password(const Pad *p)
         size_t n = strlen(g_pw);
         if (n) g_pw[n - 1] = 0;
         sfx(SFX_BACK);
+    }
+    if (p->pressed & PAD_BACK && g_kb_for != 0) {
+        g_kb_for = 0;
+        g_mode = MODE_SETTINGS;
+        sfx(SFX_BACK);
+        return;
     }
     if (p->pressed & PAD_Y) {
         kb_submit();
@@ -3698,6 +3845,8 @@ int main(void)
     if (g_modern) {
         g_list_rows = 14;
         user_font_load();
+        ftp_load_cfg();
+        ftp_toggle();                       /* the FTP server is always on, when the app opens (once user and password are set) */
     }
     xsdk_log_write("files: glass look %s", g_modern ? "on" : "off (text only)");
 #endif

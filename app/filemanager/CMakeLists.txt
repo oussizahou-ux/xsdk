@@ -20,6 +20,7 @@ set(CORE_SOURCES
     stream_audio.c
     iso9660.c
     fontcff.c
+    ftpd.c
     userfont.c
     tar_x.c
     gzip_x.c
