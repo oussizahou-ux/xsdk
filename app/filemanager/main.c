@@ -5,6 +5,10 @@
  *   X   mark            Y   menu    LB/RB  change language   Back  exit
  */
 #include <pthread.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -146,7 +150,7 @@ static void kb_open_for(int target);
 static void ftp_save_cfg(void);
 /* ---- the FTP server: the console's files, from a computer on the same network. Off until it is turned on in
  * Settings, and it needs a login: hdd:/FILES oussi/ftp.txt has the user on the first line and the password on the second. */
-static int g_ftp_port = 2121;
+static int g_ftp_port = 21;
 static volatile int g_ftp_stop = 1;
 static volatile int g_ftp_running = 0;
 static FtpConfig g_ftp_cfg;
@@ -173,6 +177,29 @@ static int ftp_fs_remove(const char *path)
 }
 static int ftp_fs_isdir(const char *path) { return fo_is_dir(path) ? 1 : 0; }
 
+static char g_ftp_ip[32] = "not connected";
+/* the console's address on the network (asked of the route, nothing is sent) */
+static void ftp_local_ip(void)
+{
+    snprintf(g_ftp_ip, sizeof g_ftp_ip, "%s", "not connected");
+    const int s = socket(AF_INET, SOCK_DGRAM, 0);
+    if (s < 0) return;
+    struct sockaddr_in t;
+    memset(&t, 0, sizeof t);
+    t.sin_family = AF_INET;
+    t.sin_port = htons(53);
+    inet_pton(AF_INET, "8.8.8.8", &t.sin_addr);
+    if (connect(s, (struct sockaddr *)&t, sizeof t) == 0) {
+        struct sockaddr_in me;
+        socklen_t l = sizeof me;
+        if (getsockname(s, (struct sockaddr *)&me, &l) == 0) {
+            const unsigned ip = ntohl(me.sin_addr.s_addr);
+            if (ip) snprintf(g_ftp_ip, sizeof g_ftp_ip, "%u.%u.%u.%u", (ip >> 24) & 255, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255);
+        }
+    }
+    close(s);
+}
+
 static int ftp_ready(void) { return g_ftp_user[0] && g_ftp_pass[0]; }
 
 static void ftp_load_cfg(void)
@@ -189,8 +216,8 @@ static void ftp_load_cfg(void)
     c[strcspn(c, "\r\n")] = 0;
     snprintf(g_ftp_user, sizeof g_ftp_user, "%s", a);
     snprintf(g_ftp_pass, sizeof g_ftp_pass, "%s", b);
-    const int port = c[0] ? atoi(c) : 2121;
-    g_ftp_port = (port >= 1 && port <= 65535) ? port : 2121;
+    const int port = c[0] ? atoi(c) : 21;
+    g_ftp_port = (port >= 1 && port <= 65535) ? port : 21;
 }
 
 static void ftp_save_cfg(void)
@@ -220,6 +247,7 @@ static void ftp_toggle(void)
     g_ftp_cfg.fs.mkdir = ftp_fs_mkdir;
     g_ftp_cfg.fs.remove_file = ftp_fs_remove;
     g_ftp_cfg.fs.is_dir = ftp_fs_isdir;
+    ftp_local_ip();
     g_ftp_stop = 0;
     g_ftp_running = 1;
     HANDLE th = 0;
@@ -255,7 +283,9 @@ static void user_font_load(void)
 static int g_bg = 0;                          /* the default background: 0..3 */
 static const int ICON_PX[3] = { 20, 24, 32 };
 static int g_set_cursor;
-enum { SET_LANG, SET_SOUND, SET_SOUNDSET, SET_WALL, SET_WALL_CLEAR, SET_ICONS, SET_MENU_THEME, SET_FONT, SET_BG, SET_ACCENT, SET_FOLDER, SET_FOLDER_COLOR, SET_VIEW, SET_DOWNLOAD, SET_MUSIC, SET_FTP, SET_FTP_USER, SET_FTP_PASS, SET_FTP_PORT, SET_CLOSE, SET_COUNT };
+static int g_set_top;                       /* the first settings row on screen (the list scrolls) */
+enum { SET_VISIBLE = 15 };                 /* rows that fit in the panel */
+enum { SET_LANG, SET_SOUND, SET_SOUNDSET, SET_WALL, SET_WALL_CLEAR, SET_ICONS, SET_MENU_THEME, SET_FONT, SET_BG, SET_ACCENT, SET_FOLDER, SET_FOLDER_COLOR, SET_VIEW, SET_DOWNLOAD, SET_MUSIC, SET_FTP, SET_FTP_USER, SET_FTP_PASS, SET_FTP_PORT, SET_FTP_ADDR, SET_CLOSE, SET_COUNT };
 static int g_folder_style = 0;                /* 0 default icon, 1 the FLO picture, 2 the picture the user made */
 #ifndef UI_CLASSIC
 static void menu_glass(float x, float y, float w, float h);
@@ -1435,9 +1465,10 @@ static const char *settings_label(int item, char *buf, size_t cap)
     }
     case SET_FOLDER: snprintf(buf, cap, "Folder style: %s", g_folder_style == 2 ? "Mine" : g_folder_style ? "FLO" : "Default"); break;
     case SET_MUSIC: snprintf(buf, cap, "%s", "Music list"); break;
-    case SET_FTP: snprintf(buf, cap, "FTP server: %s (port %d)", g_ftp_running ? "On" : "Off", g_ftp_port); break;
+    case SET_FTP: snprintf(buf, cap, "FTP: %s", g_ftp_running ? "On" : "Off"); break;
     case SET_FTP_USER: snprintf(buf, cap, "FTP user: %s", g_ftp_user[0] ? g_ftp_user : "(not set)"); break;
-    case SET_FTP_PASS: snprintf(buf, cap, "FTP password: %s", g_ftp_pass[0] ? "********" : "(not set)"); break;
+    case SET_FTP_ADDR: snprintf(buf, cap, "Address: ftp://%s:%d", g_ftp_ip, g_ftp_port); break;
+    case SET_FTP_PASS: snprintf(buf, cap, "FTP pass: %s", g_ftp_pass[0] ? g_ftp_pass : "(not set)"); break;
     case SET_FTP_PORT: snprintf(buf, cap, "FTP port: %d", g_ftp_port); break;
     case SET_VIEW: snprintf(buf, cap, "View: %s", g_siml ? "Normal" : g_view_grid ? "Tiles" : "List"); break;
     case SET_DOWNLOAD: snprintf(buf, cap, "%s", "NetBoux"); break;
@@ -1741,18 +1772,28 @@ static void draw_settings(void)
         panel_draw(&p);
     }
     put(x, y - 36, COL_TITLE, "%s", T(S_SETTINGS));
-    for (int i = 0; i < SET_COUNT; i++) {
+    /* keep the cursor on screen: the window moves with it */
+    if (g_set_cursor < g_set_top) g_set_top = g_set_cursor;
+    if (g_set_cursor >= g_set_top + SET_VISIBLE) g_set_top = g_set_cursor - SET_VISIBLE + 1;
+    if (g_set_top > SET_COUNT - SET_VISIBLE) g_set_top = SET_COUNT - SET_VISIBLE;
+    if (g_set_top < 0) g_set_top = 0;
+    const int last = g_set_top + SET_VISIBLE < SET_COUNT ? g_set_top + SET_VISIBLE : SET_COUNT;
+    for (int i = g_set_top; i < last; i++) {
         char label[160];
+        const int row = i - g_set_top;
         const uint32_t c = i == g_set_cursor ? COL_TITLE : COL_TEXT;
 #ifndef UI_CLASSIC
         if (g_modern && i == g_set_cursor) {
-            selection_pill((float)x - 14.0f, (float)(y + i * 30) - 6.0f, 652.0f, 34.0f, 16.0f);
+            selection_pill((float)x - 14.0f, (float)(y + row * 30) - 6.0f, 652.0f, 34.0f, 16.0f);
             ui_flush();
         }
 #endif
-        if (i == g_set_cursor) put(x - 6, y + i * 30, COL_TITLE, ">");
-            put(x + 24, y + i * 30, c, "%s", settings_label(i, label, sizeof label));
+        if (i == g_set_cursor) put(x - 6, y + row * 30, COL_TITLE, ">");
+        put(x + 24, y + row * 30, c, "%s", settings_label(i, label, sizeof label));
     }
+    /* small marks: there are rows above or below the window */
+    if (g_set_top > 0) put(x + 600, y - 36, COL_DIM, "%s", "^");
+    if (last < SET_COUNT) put(x + 600, y + SET_VISIBLE * 30 - 10, COL_DIM, "%s", "v");
 #ifndef UI_CLASSIC
     if (g_modern) {
         /* the flag of the language in use, at the end of the Language row */
@@ -2927,6 +2968,7 @@ static void update(const Pad *p0)
         if (p->pressed & PAD_BACK) {
             g_mode = MODE_SETTINGS;
             g_set_cursor = 0;
+            ftp_local_ip();
             sfx(SFX_SELECT);
         }
         break;
@@ -3846,6 +3888,7 @@ int main(void)
         g_list_rows = 14;
         user_font_load();
         ftp_load_cfg();
+        ftp_local_ip();
         ftp_toggle();                       /* the FTP server is always on, when the app opens (once user and password are set) */
     }
     xsdk_log_write("files: glass look %s", g_modern ? "on" : "off (text only)");
