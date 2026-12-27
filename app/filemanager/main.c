@@ -263,11 +263,33 @@ static void ftp_toggle(void)
     }
 }
 
+static char g_font_path[FO_PATH] = "";      /* the font file the user picked (hdd:/FILES oussi/font.cfg) */
+static void font_save_path(const char *path)
+{
+    FILE *f = fopen("hdd:/FILES oussi/font.cfg", "wb");
+    if (!f) return;
+    fprintf(f, "%s\n", path);
+    fclose(f);
+}
+static void font_load_path(void)
+{
+    FILE *f = fopen("hdd:/FILES oussi/font.cfg", "rb");
+    if (!f) return;
+    if (!fgets(g_font_path, sizeof g_font_path, f)) g_font_path[0] = 0;
+    fclose(f);
+    g_font_path[strcspn(g_font_path, "\r\n")] = 0;
+}
 static void user_font_load(void)
 {
-    static const char *const paths[4] = { "hdd:/FILES oussi/fonts/font.otf", "hdd:/FILES oussi/fonts/font.ttf",
-                                          "hdd:/FLO/fonts/font.otf", "hdd:/FLO/fonts/font.ttf" };
-    for (int i = 0; i < 4; i++) {
+    font_load_path();
+    char paths[5][FO_PATH];
+    int np = 0;
+    if (g_font_path[0]) snprintf(paths[np++], FO_PATH, "%s", g_font_path);
+    snprintf(paths[np++], FO_PATH, "%s", "hdd:/FILES oussi/fonts/font.otf");
+    snprintf(paths[np++], FO_PATH, "%s", "hdd:/FILES oussi/fonts/font.ttf");
+    snprintf(paths[np++], FO_PATH, "%s", "hdd:/FLO/fonts/font.otf");
+    snprintf(paths[np++], FO_PATH, "%s", "hdd:/FLO/fonts/font.ttf");
+    for (int i = 0; i < np; i++) {
         FILE *f = fopen(paths[i], "rb");
         if (!f) continue;
         fseek(f, 0, SEEK_END);
@@ -277,7 +299,7 @@ static void user_font_load(void)
         if (buf && fread(buf, 1, (size_t)n, f) == (size_t)n && userfont_build(buf, (unsigned long)n, &g_uf) == 0) {
             if (ui_user_font_set(&g_uf)) {
                 g_uf_loaded = 1;
-                snprintf(g_uf_name, sizeof g_uf_name, "%s", (i % 2) == 0 ? "font.otf" : "font.ttf");
+                snprintf(g_uf_name, sizeof g_uf_name, "%s", fo_basename(paths[i]));
             }
             userfont_free(&g_uf);
         }
@@ -291,7 +313,7 @@ static const int ICON_PX[3] = { 20, 24, 32 };
 static int g_set_cursor;
 static int g_set_top;                       /* the first settings row on screen (the list scrolls) */
 enum { SET_VISIBLE = 15 };                 /* rows that fit in the panel */
-enum { SET_LANG, SET_SOUND, SET_SOUNDSET, SET_WALL, SET_WALL_CLEAR, SET_ICONS, SET_MENU_THEME, SET_FONT, SET_BG, SET_ACCENT, SET_FOLDER, SET_FOLDER_COLOR, SET_VIEW, SET_DOWNLOAD, SET_MUSIC, SET_FTP, SET_FTP_USER, SET_FTP_PASS, SET_FTP_PORT, SET_FTP_ADDR, SET_CLOSE, SET_COUNT };
+enum { SET_LANG, SET_SOUND, SET_SOUNDSET, SET_WALL, SET_WALL_CLEAR, SET_ICONS, SET_MENU_THEME, SET_FONT, SET_FONTFILE, SET_BG, SET_ACCENT, SET_FOLDER, SET_FOLDER_COLOR, SET_VIEW, SET_DOWNLOAD, SET_MUSIC, SET_FTP, SET_FTP_USER, SET_FTP_PASS, SET_FTP_PORT, SET_FTP_ADDR, SET_CLOSE, SET_COUNT };
 static int g_folder_style = 0;                /* 0 default icon, 1 the FLO picture, 2 the picture the user made */
 #ifndef UI_CLASSIC
 static void menu_glass(float x, float y, float w, float h);
@@ -1043,6 +1065,7 @@ static Pad read_pad(void)
 /* ------------------------------------------------------------ modes */
 
 typedef enum { MODE_BROWSE, MODE_MENU, MODE_CONFIRM, MODE_BUSY, MODE_PASSWORD, MODE_PICK_WALL, MODE_SETTINGS, MODE_MUSIC, MODE_UPDATE, MODE_EDITOR, MODE_DOWNLOAD } Mode;
+static int g_pick_for = 0;                  /* 0: a wallpaper (PNG, GIF); 1: a font file (OTF, TTF) */
 
 typedef enum {
     M_COPY, M_MOVE, M_PASTE, M_NEWDIR, M_MARKALL, M_UNMARK, M_MAKEZIP, M_UNZIP, M_WALL, M_SOUND, M_LANG, M_DELETE, M_CLOSE, M_COUNT
@@ -1186,6 +1209,7 @@ static void menu_run(MenuItem m)
     }
     case M_WALL:
         pick_load(g_b.path[0] ? g_b.path : "hdd:/");
+        g_pick_for = 0;
         g_mode = MODE_PICK_WALL;
         break;
     case M_NEWDIR: {
@@ -1290,12 +1314,19 @@ static bool is_image(const char *name)
     return (l > 4 && (!strcasecmp(name + l - 4, ".png") || !strcasecmp(name + l - 4, ".gif")));
 }
 
-/* Keeps the folders and the PNG and GIF files only. */
+static bool is_font_file(const char *name)
+{
+    const size_t l = strlen(name);
+    return (l > 4 && (!strcasecmp(name + l - 4, ".otf") || !strcasecmp(name + l - 4, ".ttf")));
+}
+
+/* Keeps the folders and the picture files (or the font files, when a font is being picked). */
 static void pick_filter(Browser *b)
 {
     int k = 0;
     for (int i = 0; i < b->count; i++) {
-        if (b->list[i].is_dir || is_image(b->list[i].name)) {
+        const bool keep = g_pick_for == 1 ? is_font_file(b->list[i].name) : is_image(b->list[i].name);
+        if (b->list[i].is_dir || keep) {
             b->list[k] = b->list[i];
             b->marked[k] = 0;
             k++;
@@ -1364,6 +1395,34 @@ static bool wallpaper_apply(const char *path)
     return true;
 }
 
+static void font_apply_file(const char *full)
+{
+    FILE *f = fopen(full, "rb");
+    if (!f) { set_status(COL_ERR, "%s", T(S_FAILED)); sfx(SFX_ERROR); return; }
+    fseek(f, 0, SEEK_END);
+    const long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t *buf = n > 0 ? malloc((size_t)n) : NULL;
+    const int ok_read = buf && fread(buf, 1, (size_t)n, f) == (size_t)n;
+    fclose(f);
+    int ok = 0;
+    if (ok_read && userfont_build(buf, (unsigned long)n, &g_uf) == 0) {
+        if (ui_user_font_set(&g_uf)) {
+            ok = 1;
+            g_uf_loaded = 1;
+            snprintf(g_uf_name, sizeof g_uf_name, "%s", fo_basename(full));
+            snprintf(g_font_path, sizeof g_font_path, "%s", full);
+            font_save_path(full);
+            g_font = 4;
+            config_save();
+        }
+        userfont_free(&g_uf);
+    }
+    free(buf);
+    if (ok) { set_status(COL_MARK, "%s", T(S_DONE)); sfx(SFX_DONE); }
+    else { set_status(COL_ERR, "%s", T(S_FAILED)); sfx(SFX_ERROR); }
+}
+
 static void pick_update(const Pad *p)
 {
 #ifndef UI_CLASSIC
@@ -1400,9 +1459,14 @@ static void pick_update(const Pad *p)
             sfx(SFX_SELECT);
         } else {
             char full[FO_PATH];
-            /* the picker stays open: pick more pictures, B or Y goes back */
-            if (fo_join(full, sizeof full, g_pick.path, e->name) == FO_OK)
-                wallpaper_apply(full);
+            if (fo_join(full, sizeof full, g_pick.path, e->name) == FO_OK) {
+                if (g_pick_for == 1) {
+                    font_apply_file(full);
+                } else {
+                    /* the picker stays open: pick more pictures, B or Y goes back */
+                    wallpaper_apply(full);
+                }
+            }
         }
     }
     if (p->pressed & PAD_B) {
@@ -1412,11 +1476,11 @@ static void pick_update(const Pad *p)
             pick_load(up);
             sfx(SFX_BACK);
         } else {
-            g_mode = MODE_BROWSE;
+            g_mode = g_pick_for == 1 ? MODE_SETTINGS : MODE_BROWSE;
         }
     }
     if (p->pressed & (PAD_Y | PAD_BACK)) {
-        g_mode = MODE_BROWSE;
+        g_mode = g_pick_for == 1 ? MODE_SETTINGS : MODE_BROWSE;
         sfx(SFX_BACK);
     }
 }
@@ -1471,6 +1535,7 @@ static const char *settings_label(int item, char *buf, size_t cap)
     }
     case SET_FOLDER: snprintf(buf, cap, "Folder style: %s", g_folder_style == 2 ? "Mine" : g_folder_style ? "FLO" : "Default"); break;
     case SET_MUSIC: snprintf(buf, cap, "%s", "Music list"); break;
+    case SET_FONTFILE: snprintf(buf, cap, "Font file: %s", g_uf_loaded ? g_uf_name : "(none)"); break;
     case SET_FTP: snprintf(buf, cap, "FTP: %s", g_ftp_running ? "On" : "Off"); break;
     case SET_FTP_USER: snprintf(buf, cap, "FTP user: %s", g_ftp_user[0] ? g_ftp_user : "(not set)"); break;
     case SET_FTP_ADDR: snprintf(buf, cap, "Address: ftp://%s:%d", g_ftp_ip, g_ftp_port); break;
@@ -1517,6 +1582,7 @@ static void settings_update(const Pad *p)
         case SET_WALL:
             if (p->pressed & PAD_A) {
                 pick_load(g_b.path[0] ? g_b.path : "hdd:/");
+                g_pick_for = 0;
                 g_mode = MODE_PICK_WALL;
                 return;
             }
@@ -1524,6 +1590,12 @@ static void settings_update(const Pad *p)
         case SET_ICONS: g_icon_size = (g_icon_size + dir + 3) % 3; config_save(); break;
         case SET_ACCENT: g_accent = (g_accent + dir + 4) % 4; config_save(); break;
         case SET_FOLDER: g_folder_style = (g_folder_style + dir + 3) % 3; config_save(); break;
+        case SET_FONTFILE:                      /* pick a font file, like a wallpaper */
+            g_pick_for = 1;
+            pick_load("hdd:/");
+            g_mode = MODE_PICK_WALL;
+            sfx(SFX_SELECT);
+            break;
         case SET_MUSIC:                         /* a shortcut: straight to the music list */
             open_music();
             sfx(SFX_SELECT);
