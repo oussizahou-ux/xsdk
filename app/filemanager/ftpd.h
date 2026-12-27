@@ -16,6 +16,7 @@ typedef struct {
     const char *user;
     const char *pass;
     FtpFsOps fs;
+    unsigned int advertise_ip;   /* the address told to the client for passive mode (host order); 0 = use the control address */
 } FtpConfig;
 
 int ftpd_serve(int port, const FtpConfig *cfg, volatile int *stop);

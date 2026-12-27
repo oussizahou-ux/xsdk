@@ -134,13 +134,34 @@ static void handle_pasv(Session *s)
     struct sockaddr_in me;
     socklen_t ml = sizeof me;
     getsockname(s->ctl, (struct sockaddr *)&me, &ml);
-    const unsigned ip = ntohl(me.sin_addr.s_addr);
+    unsigned ip = ntohl(me.sin_addr.s_addr);
+    if (s->cfg->advertise_ip) ip = s->cfg->advertise_ip;
     const unsigned port = ntohs(a.sin_port);
     s->pasv_listen = l;
     char text[128];
     snprintf(text, sizeof text, "Entering Passive Mode (%u,%u,%u,%u,%u,%u)",
              (ip >> 24) & 255, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255, (port >> 8) & 255, port & 255);
     reply(s, 227, text);
+}
+
+static void handle_epsv(Session *s)
+{
+    if (s->pasv_listen >= 0) { close(s->pasv_listen); s->pasv_listen = -1; }
+    const int l = socket(AF_INET, SOCK_STREAM, 0);
+    if (l < 0) { reply(s, 425, "Cannot open the data connection"); return; }
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_ANY);
+    a.sin_port = 0;
+    if (bind(l, (struct sockaddr *)&a, sizeof a) != 0 || listen(l, 1) != 0) { close(l); reply(s, 425, "Cannot open the data connection"); return; }
+    socklen_t len = sizeof a;
+    getsockname(l, (struct sockaddr *)&a, &len);
+    const unsigned port = ntohs(a.sin_port);
+    s->pasv_listen = l;
+    char text[128];
+    snprintf(text, sizeof text, "Entering Extended Passive Mode (|||%u|)", port);
+    reply(s, 229, text);
 }
 
 static void handle_list(Session *s, const char *arg)
@@ -233,7 +254,7 @@ static void handle_session(int ctl, const FtpConfig *cfg, volatile int *stop)
         } else if (!strcmp(line, "SYST")) {
             reply(&s, 215, "UNIX Type: L8");
         } else if (!strcmp(line, "FEAT")) {
-            send_all(ctl, "211-Features\r\n 211 End\r\n", 24);
+            { static const char feat[] = "211-Features\r\n EPSV\r\n PASV\r\n SIZE\r\n UTF8\r\n211 End\r\n"; send_all(ctl, feat, sizeof feat - 1); }
         } else if (!strcmp(line, "TYPE") || !strcmp(line, "MODE") || !strcmp(line, "STRU") || !strcmp(line, "OPTS")) {
             reply(&s, 200, "OK");
         } else if (!s.logged_in) {
@@ -256,6 +277,8 @@ static void handle_session(int ctl, const FtpConfig *cfg, volatile int *stop)
             }
         } else if (!strcmp(line, "PASV")) {
             handle_pasv(&s);
+        } else if (!strcmp(line, "EPSV")) {
+            handle_epsv(&s);
         } else if (!strcmp(line, "LIST") || !strcmp(line, "NLST")) {
             handle_list(&s, arg);
         } else if (!strcmp(line, "RETR")) {

@@ -248,6 +248,12 @@ static void ftp_toggle(void)
     g_ftp_cfg.fs.remove_file = ftp_fs_remove;
     g_ftp_cfg.fs.is_dir = ftp_fs_isdir;
     ftp_local_ip();
+    g_ftp_cfg.advertise_ip = 0;
+    {
+        unsigned a, b, cc, d;
+        if (sscanf(g_ftp_ip, "%u.%u.%u.%u", &a, &b, &cc, &d) == 4)
+            g_ftp_cfg.advertise_ip = (a << 24) | (b << 16) | (cc << 8) | d;
+    }
     g_ftp_stop = 0;
     g_ftp_running = 1;
     HANDLE th = 0;
@@ -3391,7 +3397,7 @@ static void draw_help_bar_modern(int y)
     /* button, second button (-1 for none), the label */
     static const struct { int b1, b2, string; } items[6] = {
         { 1, -1, S_HB_OPEN }, { 0, -1, S_HB_BACK }, { 2, -1, S_HB_MARK }, { 3, -1, S_HB_MENU },
-        { 8, 9, S_HB_LANG }, { -2, -1, S_HB_SETTINGS },   /* -2: the Select (Back) key, drawn as a small label */
+        { 8, 9, S_HB_LANG }, { 11, -1, S_HB_SETTINGS },   /* -2: the Select (Back) key, drawn as a small label */
     };
     const float total_x = 640.0f;
     float widths[6];
